@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0 &&
+        request.auth.token.email_verified == true;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isOwner() {
+      return isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    function isMember() {
+      return isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().memberUids ||
+        (hasVerifiedEmail() && userEmailLower() in existing().memberEmails)
+      );
+    }
+
+    function isEditor() {
+      return isSignedIn() && (
+        (request.auth.uid in existing().members
+          ? existing().members[request.auth.uid] == 'editor'
+          : (hasVerifiedEmail() &&
+             userEmailLower() in existing().memberEmails &&
+             userEmailLower() in existing().pendingRoles &&
+             existing().pendingRoles[userEmailLower()] == 'editor'))
+      );
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerEmail', 'ownerName', 'name',
+          'createdAt', 'updatedAt',
+          'members', 'memberUids', 'memberEmails', 'pendingRoles', 'memberProfiles',
+          'settings', 'walls', 'openings', 'furniture', 'rooms',
+          'labels', 'freehandNotes', 'dimensions', 'deletedObjectIds'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerEmail', 'ownerName', 'name',
+          'createdAt', 'updatedAt',
+          'members', 'memberUids', 'memberEmails', 'pendingRoles', 'memberProfiles',
+          'settings', 'walls', 'openings', 'furniture', 'rooms',
+          'labels', 'freehandNotes', 'dimensions', 'deletedObjectIds'
+        ]) &&
+        data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+        data.ownerEmail is string && data.ownerEmail.size() <= 254 &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time &&
+        data.members is map && data.members.size() <= 50 &&
+        data.memberUids is list && data.memberUids.size() > 0 && data.memberUids.size() <= 50 &&
+        data.memberEmails is list && data.memberEmails.size() <= 50 &&
+        data.pendingRoles is map && data.pendingRoles.size() <= 50 &&
+        data.memberProfiles is map && data.memberProfiles.size() <= 50 &&
+        data.settings is map && data.settings.size() <= 20 &&
+        data.walls is list && data.walls.size() <= 1000 &&
+        data.openings is list && data.openings.size() <= 500 &&
+        data.furniture is list && data.furniture.size() <= 500 &&
+        data.rooms is list && data.rooms.size() <= 300 &&
+        data.labels is list && data.labels.size() <= 500 &&
+        data.freehandNotes is list && data.freehandNotes.size() <= 500 &&
+        data.dimensions is list && data.dimensions.size() <= 500 &&
+        data.deletedObjectIds is map && data.deletedObjectIds.size() <= 2000;
+    }
+
+    function isClaimingInvite() {
+      return hasVerifiedEmail() &&
+        userEmailLower() in existing().memberEmails &&
+        userEmailLower() in existing().pendingRoles &&
+        existing().pendingRoles[userEmailLower()] in ['editor', 'viewer'] &&
+        !(request.auth.uid in existing().members) &&
+        !(request.auth.uid in existing().memberUids) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'members', 'memberUids', 'memberProfiles', 'updatedAt'
+        ]) &&
+        incoming().members.diff(existing().members).affectedKeys().hasOnly([request.auth.uid]) &&
+        incoming().members[request.auth.uid] == existing().pendingRoles[userEmailLower()] &&
+        incoming().memberUids.hasAll(existing().memberUids) &&
+        incoming().memberUids.hasOnly(existing().memberUids.concat([request.auth.uid])) &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+        incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([
+          request.auth.uid, userEmailLower()
+        ]) &&
+        (!(request.auth.uid in incoming().memberProfiles) ||
+          incoming().memberProfiles[request.auth.uid].role == existing().pendingRoles[userEmailLower()]);
+    }
+
+    // =========================================================================
+    // Collaborative Floor Plan Projects
+    // =========================================================================
+    match /projects/{projectId} {
+      // Only owner and members (by UID or verified email) can read or list.
+      allow get: if isMember();
+      allow list: if isMember();
+
+      // Any signed-in user can create a project they own.
+      allow create: if isSignedIn() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().createdAt <= request.time;
+
+      // Owner can edit plan data and manage sharing.
+      // Editors can edit plan data only (cannot share, change roles, or change owner).
+      // Invited members with a verified email can bind their own UID once without elevating role.
+      allow update: if isSignedIn() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isOwner() &&
+            incoming().ownerId in incoming().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'ownerEmail', 'ownerName',
+              'settings', 'walls', 'openings', 'furniture', 'rooms',
+              'labels', 'freehandNotes', 'dimensions', 'deletedObjectIds',
+              'members', 'memberUids', 'memberEmails', 'pendingRoles', 'memberProfiles',
+              'updatedAt'
+            ])
+          ) || (
+            isEditor() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'settings', 'walls', 'openings', 'furniture', 'rooms',
+              'labels', 'freehandNotes', 'dimensions', 'deletedObjectIds',
+              'updatedAt'
+            ])
+          ) || isClaimingInvite()
+        );
+
+      // Only the owner can delete a project.
+      allow delete: if isSignedIn() && isValidId(projectId) && isOwner();
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

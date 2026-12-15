@@ -1,0 +1,76 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Floor Plan Project",
+      "description": "Collaborative apartment floor plan stored in real-world millimetres with per-object LWW timestamps and role-based access control.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the project owner" },
+        "ownerEmail": { "type": "string", "description": "Lowercased Google account email of the owner" },
+        "ownerName": { "type": "string", "description": "Display name of the owner" },
+        "name": { "type": "string", "description": "Project display title" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update" },
+        "members": {
+          "type": "object",
+          "description": "Map of collaborator Firebase Auth UID to role ('editor' or 'viewer')"
+        },
+        "memberUids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Active collaborator UIDs including ownerId"
+        },
+        "memberEmails": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Lowercased Google emails for owner and shared collaborators"
+        },
+        "pendingRoles": {
+          "type": "object",
+          "description": "Map of lowercased collaborator email to role ('editor' or 'viewer')"
+        },
+        "memberProfiles": {
+          "type": "object",
+          "description": "Map of collaborator key to displayName, email, photoUrl, and role for avatar display"
+        },
+        "settings": { "type": "object", "description": "Per-project unit, grid, snap, and display settings" },
+        "walls": { "type": "array", "description": "Walls in millimetres with per-object updatedAtMs" },
+        "openings": { "type": "array", "description": "Doors and windows in millimetres with per-object updatedAtMs" },
+        "furniture": { "type": "array", "description": "Furniture fixtures in millimetres with per-object updatedAtMs" },
+        "rooms": { "type": "array", "description": "Named room polygons with floor colors and updatedAtMs" },
+        "labels": { "type": "array", "description": "Text labels in millimetres with updatedAtMs" },
+        "freehandNotes": { "type": "array", "description": "S Pen freehand strokes in millimetres with updatedAtMs" },
+        "dimensions": { "type": "array", "description": "Measurement lines in millimetres with updatedAtMs" },
+        "deletedObjectIds": { "type": "object", "description": "Tombstone map of deleted object ID to deletion timestamp in ms" }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "ownerName",
+        "name",
+        "createdAt",
+        "updatedAt",
+        "members",
+        "memberUids",
+        "memberEmails",
+        "pendingRoles",
+        "memberProfiles",
+        "settings",
+        "walls",
+        "openings",
+        "furniture",
+        "rooms",
+        "labels",
+        "freehandNotes",
+        "dimensions",
+        "deletedObjectIds"
+      ]
+    }
+  },
+  "firestore": {
+    "projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Top-level collaborative floor plan documents. Only members can read; only editors and owner can write plan data; only owner can share or delete."
+    }
+  }
+}

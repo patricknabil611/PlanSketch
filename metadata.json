@@ -1,0 +1,6 @@
+{
+  "name": "PlanSketch",
+  "description": "Mobile-first apartment floor plan sketching app optimized for Samsung Galaxy S25 Ultra with S Pen, real-world millimetre geometry, smart wall snapping, room area calculation, and local autosave.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
