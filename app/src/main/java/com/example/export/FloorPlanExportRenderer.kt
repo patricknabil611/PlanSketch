@@ -148,7 +148,8 @@ object FloorPlanExportRenderer {
 
         val shortEdge = min(canvasWidth, canvasHeight)
         val margin = (shortEdge * 0.042f).coerceAtLeast(16f)
-        val titleBlockH = if (options.showTitleBlock) (shortEdge * 0.095f).coerceIn(44f, shortEdge * 0.14f) else 0f
+        val maxTitleBlockH = max(44f, shortEdge * 0.14f)
+        val titleBlockH = if (options.showTitleBlock) (shortEdge * 0.095f).coerceIn(min(44f, maxTitleBlockH), maxTitleBlockH) else 0f
         val topReserve = if (options.showNorthArrow) (shortEdge * 0.02f) else 0f
         val bottomReserve = if (options.showTitleBlock) titleBlockH + margin * 0.45f
         else if (options.showScaleBar) (shortEdge * 0.075f) else 0f
@@ -422,49 +423,49 @@ object FloorPlanExportRenderer {
         return when (style) {
             ExportBackgroundStyle.WHITE -> ExportThemeColors(
                 background = Color.WHITE,
-                sheetBorder = Color.rgb(30, 41, 59),
-                minorGrid = Color.argb(38, 100, 116, 139),
-                majorGrid = Color.argb(85, 71, 85, 105),
+                sheetBorder = Color.rgb(15, 46, 43),
+                minorGrid = Color.rgb(216, 232, 229),
+                majorGrid = Color.rgb(197, 221, 217),
                 wallOverride = null,
                 roomFillOverride = null,
-                roomStroke = Color.argb(120, 30, 41, 59),
-                roomText = Color.rgb(15, 23, 42),
-                dimensionColor = Color.rgb(15, 92, 232),
+                roomStroke = Color.argb(120, 15, 46, 43),
+                roomText = Color.rgb(15, 46, 43),
+                dimensionColor = Color.rgb(11, 110, 102),
                 dimensionPillBg = Color.argb(242, 255, 255, 255),
-                dimensionPillBorder = Color.rgb(148, 163, 184),
-                openingColor = Color.rgb(15, 92, 232),
+                dimensionPillBorder = Color.rgb(197, 221, 217),
+                openingColor = Color.rgb(11, 110, 102),
                 furnitureStrokeOverride = null,
                 furnitureFillAlpha = 46,
-                textPrimary = Color.rgb(15, 23, 42),
-                textSecondary = Color.rgb(71, 85, 105),
-                titleBlockBg = Color.rgb(248, 250, 252),
-                titleBlockBorder = Color.rgb(30, 41, 59),
-                scaleBarDark = Color.rgb(15, 23, 42),
+                textPrimary = Color.rgb(15, 46, 43),
+                textSecondary = Color.rgb(76, 104, 100),
+                titleBlockBg = Color.rgb(244, 250, 249),
+                titleBlockBorder = Color.rgb(15, 46, 43),
+                scaleBarDark = Color.rgb(15, 46, 43),
                 scaleBarLight = Color.WHITE,
                 isTransparent = false,
                 isBlueprint = false
             )
             ExportBackgroundStyle.TRANSPARENT -> ExportThemeColors(
                 background = Color.TRANSPARENT,
-                sheetBorder = Color.argb(180, 30, 41, 59),
-                minorGrid = Color.argb(42, 71, 85, 105),
-                majorGrid = Color.argb(92, 51, 65, 85),
+                sheetBorder = Color.argb(180, 15, 46, 43),
+                minorGrid = Color.argb(56, 76, 104, 100),
+                majorGrid = Color.argb(104, 15, 46, 43),
                 wallOverride = null,
                 roomFillOverride = null,
-                roomStroke = Color.argb(130, 30, 41, 59),
-                roomText = Color.rgb(15, 23, 42),
-                dimensionColor = Color.rgb(15, 92, 232),
+                roomStroke = Color.argb(130, 15, 46, 43),
+                roomText = Color.rgb(15, 46, 43),
+                dimensionColor = Color.rgb(11, 110, 102),
                 dimensionPillBg = Color.argb(235, 255, 255, 255),
-                dimensionPillBorder = Color.rgb(100, 116, 139),
-                openingColor = Color.rgb(15, 92, 232),
+                dimensionPillBorder = Color.rgb(197, 221, 217),
+                openingColor = Color.rgb(11, 110, 102),
                 furnitureStrokeOverride = null,
                 furnitureFillAlpha = 50,
-                textPrimary = Color.rgb(15, 23, 42),
-                textSecondary = Color.rgb(51, 65, 85),
-                titleBlockBg = Color.argb(220, 255, 255, 255),
-                titleBlockBorder = Color.rgb(30, 41, 59),
-                scaleBarDark = Color.rgb(15, 23, 42),
-                scaleBarLight = Color.argb(220, 255, 255, 255),
+                textPrimary = Color.rgb(15, 46, 43),
+                textSecondary = Color.rgb(76, 104, 100),
+                titleBlockBg = Color.argb(228, 244, 250, 249),
+                titleBlockBorder = Color.rgb(15, 46, 43),
+                scaleBarDark = Color.rgb(15, 46, 43),
+                scaleBarLight = Color.argb(228, 255, 255, 255),
                 isTransparent = true,
                 isBlueprint = false
             )
@@ -1134,10 +1135,12 @@ object FloorPlanExportRenderer {
         unit: Float,
         hasTitleBlock: Boolean
     ) {
-        val targetWidthPx = (m.canvasWidth * 0.18f).coerceIn(60f, m.canvasWidth * 0.26f)
+        val maxTargetW = max(60f, m.canvasWidth * 0.26f)
+        val targetWidthPx = (m.canvasWidth * 0.18f).coerceIn(min(60f, maxTargetW), maxTargetW)
         val spec = computeScaleBarSpec(m.scaleUnitsPerMm, targetWidthPx, project.settings.unitSystem)
+        val maxBarW = max(48f, m.canvasWidth * 0.34f)
         val barWidthPx = (spec.totalLengthMm * m.scaleUnitsPerMm).toFloat()
-            .coerceIn(48f, m.canvasWidth * 0.34f)
+            .coerceIn(min(48f, maxBarW), maxBarW)
         val barHeightPx = max(5f, 9f * unit)
 
         val left = m.marginPx

@@ -6,8 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppPreferencesRepository
 import com.example.model.HandednessMode
 import com.example.model.ProjectSettings
-import com.example.model.SPenBarrelAction
-import com.example.model.SPenDoubleTapAction
 import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,20 +28,6 @@ class SettingsViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = ThemeMode.SYSTEM
-        )
-
-    val sPenBarrelAction: StateFlow<SPenBarrelAction> = prefsRepository.sPenBarrelAction
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = SPenBarrelAction.TOGGLE_PAN_DRAW
-        )
-
-    val sPenDoubleTapAction: StateFlow<SPenDoubleTapAction> = prefsRepository.sPenDoubleTapAction
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = SPenDoubleTapAction.SWITCH_LAST_TOOL
         )
 
     val hapticsEnabled: StateFlow<Boolean> = prefsRepository.hapticsEnabled
@@ -77,18 +61,6 @@ class SettingsViewModel(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             prefsRepository.setThemeMode(mode)
-        }
-    }
-
-    fun setSPenBarrelAction(action: SPenBarrelAction) {
-        viewModelScope.launch {
-            prefsRepository.setSPenBarrelAction(action)
-        }
-    }
-
-    fun setSPenDoubleTapAction(action: SPenDoubleTapAction) {
-        viewModelScope.launch {
-            prefsRepository.setSPenDoubleTapAction(action)
         }
     }
 

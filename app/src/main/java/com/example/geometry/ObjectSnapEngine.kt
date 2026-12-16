@@ -136,26 +136,39 @@ object ObjectSnapEngine {
         )
     }
 
+    fun hitTestAllOpenings(
+        pointMm: PointMm,
+        openings: List<WallOpening>,
+        walls: List<Wall>,
+        extraToleranceMm: Double
+    ): List<WallOpening> {
+        val wallsById = walls.associateBy { it.id }
+        val matches = mutableListOf<Pair<WallOpening, Double>>()
+        for (op in openings) {
+            val wall = wallsById[op.wallId] ?: continue
+            val geom = openingWorldGeometry(op, wall) ?: continue
+            val segDist = GeometryEngine.distancePointToSegmentMm(pointMm, geom.startMm, geom.endMm)
+            val dist = if (op.kind == com.example.model.OpeningKind.DOOR) {
+                val leafDist = GeometryEngine.distancePointToSegmentMm(pointMm, geom.hingeMm, geom.openLeafTipMm)
+                min(segDist, leafDist)
+            } else {
+                segDist
+            }
+            val threshold = max(wall.thicknessMm * 0.55, 50.0) + extraToleranceMm
+            if (dist <= threshold) {
+                matches.add(op to dist)
+            }
+        }
+        return matches.sortedBy { it.second }.map { it.first }
+    }
+
     fun hitTestOpening(
         pointMm: PointMm,
         openings: List<WallOpening>,
         walls: List<Wall>,
         extraToleranceMm: Double
     ): WallOpening? {
-        val wallsById = walls.associateBy { it.id }
-        var best: WallOpening? = null
-        var bestDist = Double.POSITIVE_INFINITY
-        for (op in openings) {
-            val wall = wallsById[op.wallId] ?: continue
-            val geom = openingWorldGeometry(op, wall) ?: continue
-            val dist = GeometryEngine.distancePointToSegmentMm(pointMm, geom.startMm, geom.endMm)
-            val threshold = max(wall.thicknessMm * 0.65, 90.0) + extraToleranceMm
-            if (dist <= threshold && dist < bestDist) {
-                bestDist = dist
-                best = op
-            }
-        }
-        return best
+        return hitTestAllOpenings(pointMm, openings, walls, extraToleranceMm).firstOrNull()
     }
 
     // -------------------------------------------------------------------------
@@ -204,11 +217,13 @@ object ObjectSnapEngine {
         )
     }
 
-    fun hitTestFurniture(
+    fun hitTestAllFurniture(
         pointMm: PointMm,
         furniture: List<FurnitureItem>,
         extraToleranceMm: Double
-    ): FurnitureItem? {
+    ): List<FurnitureItem> {
+        val inside = mutableListOf<FurnitureItem>()
+        val near = mutableListOf<Pair<FurnitureItem, Double>>()
         // Check topmost (last drawn) first
         for (i in furniture.lastIndex downTo 0) {
             val item = furniture[i]
@@ -217,11 +232,70 @@ object ObjectSnapEngine {
             val rad = Math.toRadians(-item.rotationDeg.toDouble())
             val lx = dx * cos(rad) - dy * sin(rad)
             val ly = dx * sin(rad) + dy * cos(rad)
-            val hw = item.widthMm * 0.5 + extraToleranceMm * 0.5
-            val hd = item.depthMm * 0.5 + extraToleranceMm * 0.5
-            if (abs(lx) <= hw && abs(ly) <= hd) {
-                return item
+            val halfW = item.widthMm * 0.5
+            val halfD = item.depthMm * 0.5
+            val outX = max(0.0, abs(lx) - halfW)
+            val outY = max(0.0, abs(ly) - halfD)
+            val boxDist = hypot(outX, outY)
+            if (boxDist <= 1e-6) {
+                inside.add(item)
+            } else if (boxDist <= extraToleranceMm) {
+                near.add(item to boxDist)
             }
+        }
+        return inside + near.sortedBy { it.second }.map { it.first }
+    }
+
+    fun hitTestFurniture(
+        pointMm: PointMm,
+        furniture: List<FurnitureItem>,
+        extraToleranceMm: Double
+    ): FurnitureItem? {
+        return hitTestAllFurniture(pointMm, furniture, extraToleranceMm).firstOrNull()
+    }
+
+    /**
+     * Returns all overlapping selectable objects at [pointMm] within [toleranceMm] in the exact
+     * required priority order:
+     * door/window -> label -> dimension -> furniture -> wall -> freehand -> room.
+     */
+    fun hitTestAllOrdered(
+        project: Project,
+        pointMm: PointMm,
+        toleranceMm: Double
+    ): List<SelectionTarget> {
+        val hits = ArrayList<SelectionTarget>()
+        hitTestAllOpenings(pointMm, project.openings, project.walls, toleranceMm)
+            .forEach { hits.add(SelectionTarget.OpeningTarget(it.id)) }
+        GeometryEngine.hitTestAllLabels(pointMm, project.labels, toleranceMm)
+            .forEach { hits.add(SelectionTarget.LabelTarget(it.id)) }
+        GeometryEngine.hitTestAllDimensions(pointMm, project.dimensions, toleranceMm)
+            .forEach { hits.add(SelectionTarget.DimensionTarget(it.id)) }
+        hitTestAllFurniture(pointMm, project.furniture, toleranceMm)
+            .forEach { hits.add(SelectionTarget.FurnitureTarget(it.id)) }
+        GeometryEngine.hitTestAllWalls(pointMm, project.walls, toleranceMm)
+            .forEach { hits.add(SelectionTarget.WallTarget(it.id)) }
+        GeometryEngine.hitTestAllFreehandNotes(pointMm, project.freehandNotes, toleranceMm)
+            .forEach { hits.add(SelectionTarget.NoteTarget(it.id)) }
+        GeometryEngine.hitTestAllRooms(pointMm, project.rooms, toleranceMm)
+            .forEach { hits.add(SelectionTarget.RoomTarget(it.id)) }
+        return hits
+    }
+
+    /**
+     * Hit-test specifically for the 500ms long-press menu (walls, doors, and windows),
+     * prioritizing doors/windows over their host wall.
+     */
+    fun hitTestWallOrOpening(
+        project: Project,
+        pointMm: PointMm,
+        toleranceMm: Double
+    ): SelectionTarget? {
+        hitTestOpening(pointMm, project.openings, project.walls, toleranceMm)?.let {
+            return SelectionTarget.OpeningTarget(it.id)
+        }
+        GeometryEngine.hitTestWall(pointMm, project.walls, toleranceMm)?.let {
+            return SelectionTarget.WallTarget(it.id)
         }
         return null
     }

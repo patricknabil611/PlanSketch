@@ -9,6 +9,9 @@ import com.example.data.ProjectRepository
 import com.example.data.sync.ObjectConflictMerger
 import com.example.geometry.GeometryEngine
 import com.example.geometry.ObjectSnapEngine
+import com.example.geometry.RoomDimensionAxis
+import com.example.geometry.RoomResizeEngine
+import com.example.geometry.RoomResizeResult
 import com.example.geometry.RectMm
 import com.example.model.AlignOption
 import com.example.model.ArchitecturalPalette
@@ -27,9 +30,8 @@ import com.example.model.PointMm
 import com.example.model.Project
 import com.example.model.ProjectSettings
 import com.example.model.ProjectVersion
+import androidx.compose.ui.geometry.Offset
 import com.example.model.Room
-import com.example.model.SPenBarrelAction
-import com.example.model.SPenDoubleTapAction
 import com.example.model.SelectionTarget
 import com.example.model.StrokePointMm
 import com.example.model.ThemeMode
@@ -89,13 +91,14 @@ class EditorViewModel(
     private var toolBeforeCalibration: EditorTool = EditorTool.WALL
     private var clipboard: ClipboardPayload? = null
     private var pasteCascadeCount = 0
+    private var lastTapCyclePointMm: PointMm? = null
+    private var lastTapCycleHits: List<SelectionTarget> = emptyList()
     private var saveGeneration = 0L
 
     init {
         viewModelScope.launch {
             val loaded = projectRepository.getProject(projectId)
             val hintsDismissed = prefsRepository.hintsDismissed.first()
-            val sPenOnly = prefsRepository.sPenOnlyMode.first()
             val user = projectRepository.activeUser.value
             val role = if (loaded != null && user != null) {
                 loaded.roleFor(user.uid, user.emailLower)
@@ -109,7 +112,6 @@ class EditorViewModel(
                     projectUnavailable = loaded == null,
                     project = loaded,
                     activeTool = if (readOnly) EditorTool.SELECT else it.activeTool,
-                    sPenOnlyMode = sPenOnly,
                     showFirstLaunchHints = !hintsDismissed && !readOnly && loaded != null,
                     userRole = role,
                     isReadOnly = readOnly
@@ -159,21 +161,6 @@ class EditorViewModel(
             }
         }
         viewModelScope.launch {
-            prefsRepository.sPenOnlyMode.collect { enabled ->
-                _uiState.update { it.copy(sPenOnlyMode = enabled) }
-            }
-        }
-        viewModelScope.launch {
-            prefsRepository.sPenBarrelAction.collect { action ->
-                _uiState.update { it.copy(sPenBarrelAction = action) }
-            }
-        }
-        viewModelScope.launch {
-            prefsRepository.sPenDoubleTapAction.collect { action ->
-                _uiState.update { it.copy(sPenDoubleTapAction = action) }
-            }
-        }
-        viewModelScope.launch {
             prefsRepository.hapticsEnabled.collect { enabled ->
                 _uiState.update { it.copy(hapticsEnabled = enabled) }
             }
@@ -199,22 +186,19 @@ class EditorViewModel(
             showTransientBanner("View-only access: ask the owner for Editor permissions")
             return
         }
+        lastTapCyclePointMm = null
+        lastTapCycleHits = emptyList()
         _uiState.update { state ->
-            val nextPrevious = if (state.activeTool != tool && state.activeTool != EditorTool.CALIBRATE) {
-                state.activeTool
-            } else {
-                state.previousTool
-            }
             state.copy(
                 activeTool = tool,
-                previousTool = nextPrevious,
-                isStylusPanMode = false,
                 selectedTargets = if (tool == EditorTool.SELECT) state.selectedTargets else emptySet(),
                 isMultiSelectMode = if (tool == EditorTool.SELECT) state.isMultiSelectMode else false,
                 activeGuides = emptyList(),
                 dimensionAnchorMm = null,
                 calibrationPoint1Mm = null,
-                pendingCalibrationPrompt = null
+                pendingCalibrationPrompt = null,
+                longPressMenu = null,
+                pendingMoveTarget = null
             )
         }
     }
@@ -290,109 +274,19 @@ class EditorViewModel(
         }
     }
 
-    fun toggleSPenOnlyMode() {
-        val next = !_uiState.value.sPenOnlyMode
-        viewModelScope.launch { prefsRepository.setSPenOnlyMode(next) }
-        showTransientBanner(
-            if (next) "S Pen Only: finger pans & zooms, pen draws"
-            else "Touch Draw: 1 finger draws, 2 fingers pan & zoom"
-        )
-    }
-
-    fun setSPenBarrelAction(action: SPenBarrelAction) {
-        viewModelScope.launch { prefsRepository.setSPenBarrelAction(action) }
-    }
-
-    fun setSPenDoubleTapAction(action: SPenDoubleTapAction) {
-        viewModelScope.launch { prefsRepository.setSPenDoubleTapAction(action) }
-    }
-
     fun setHapticsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(hapticsEnabled = enabled) }
         viewModelScope.launch { prefsRepository.setHapticsEnabled(enabled) }
     }
 
     fun setOneHandedMode(enabled: Boolean) {
+        _uiState.update { it.copy(oneHandedMode = enabled) }
         viewModelScope.launch { prefsRepository.setOneHandedMode(enabled) }
     }
 
     fun setHandednessMode(mode: HandednessMode) {
+        _uiState.update { it.copy(handednessMode = mode) }
         viewModelScope.launch { prefsRepository.setHandednessMode(mode) }
-    }
-
-    fun toggleStylusPanMode() {
-        val next = !_uiState.value.isStylusPanMode
-        _uiState.update { it.copy(isStylusPanMode = next) }
-        showTransientBanner(
-            if (next) "S Pen Pan Mode — drag with pen to pan"
-            else "S Pen Draw Mode — ready to sketch"
-        )
-    }
-
-    fun onSPenBarrelButtonClicked(): Boolean {
-        val state = _uiState.value
-        return when (state.sPenBarrelAction) {
-            SPenBarrelAction.TOGGLE_PAN_DRAW -> {
-                toggleStylusPanMode()
-                true
-            }
-            SPenBarrelAction.UNDO -> {
-                if (state.canUndo && !state.isReadOnly) {
-                    undo()
-                    showTransientBanner("S Pen button · Undo")
-                    true
-                } else {
-                    showTransientBanner("Nothing to undo")
-                    false
-                }
-            }
-        }
-    }
-
-    fun onSPenDoubleTap(): Boolean {
-        val state = _uiState.value
-        if (state.isReadOnly || state.is3DMode) return false
-        return when (state.sPenDoubleTapAction) {
-            SPenDoubleTapAction.OFF -> false
-            SPenDoubleTapAction.TOGGLE_ERASER -> {
-                val target = if (state.activeTool == EditorTool.ERASER) {
-                    state.previousTool.takeIf { it != EditorTool.ERASER && it != EditorTool.CALIBRATE } ?: EditorTool.WALL
-                } else {
-                    EditorTool.ERASER
-                }
-                selectTool(target)
-                showTransientBanner("S Pen double-tap · ${toolDisplayName(target)}")
-                true
-            }
-            SPenDoubleTapAction.SWITCH_LAST_TOOL -> {
-                val fallback = if (state.activeTool == EditorTool.WALL) EditorTool.SELECT else EditorTool.WALL
-                val target = state.previousTool.takeIf { it != state.activeTool && it != EditorTool.CALIBRATE } ?: fallback
-                selectTool(target)
-                showTransientBanner("S Pen double-tap · ${toolDisplayName(target)}")
-                true
-            }
-        }
-    }
-
-    private fun toolDisplayName(tool: EditorTool): String = when (tool) {
-        EditorTool.SELECT -> "Select"
-        EditorTool.WALL -> "Wall"
-        EditorTool.DOOR -> "Door"
-        EditorTool.WINDOW -> "Window"
-        EditorTool.ROOM -> "Room"
-        EditorTool.DIMENSION -> "Measure"
-        EditorTool.FREEHAND -> "Note"
-        EditorTool.LABEL -> "Label"
-        EditorTool.ERASER -> "Eraser"
-        EditorTool.CALIBRATE -> "Calibrate"
-    }
-
-    fun onStylusActivity(active: Boolean) {
-        _uiState.update {
-            it.copy(
-                isStylusDetected = it.isStylusDetected || active,
-                isPalmRejectionActive = active
-            )
-        }
     }
 
     fun setShowSettingsScreen(show: Boolean) {
@@ -491,7 +385,11 @@ class EditorViewModel(
         }
     }
 
-    fun slideOpeningAlongWall(openingId: String, pointerMm: PointMm) {
+    fun slideOpeningAlongWall(
+        openingId: String,
+        pointerMm: PointMm,
+        wallSwitchToleranceMm: Double = 240.0
+    ) {
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
         val opening = project.openings.firstOrNull { it.id == openingId } ?: return
@@ -499,11 +397,34 @@ class EditorViewModel(
             showTransientBanner("Opening is locked")
             return
         }
-        val wall = project.walls.firstOrNull { it.id == opening.wallId } ?: return
+        val currentWall = project.walls.firstOrNull { it.id == opening.wallId } ?: return
+        val distToCurrent = GeometryEngine.distancePointToSegmentMm(
+            pointerMm,
+            currentWall.startMm,
+            currentWall.endMm
+        )
+
+        // Check if dragged onto another unlocked wall to re-host the door/window
+        var targetWall = currentWall
+        var bestOtherDist = Double.POSITIVE_INFINITY
+        for (candidate in project.walls) {
+            if (candidate.id == currentWall.id) continue
+            if (candidate.isLocked) continue
+            if (candidate.lengthMm < 300.0) continue
+            val d = GeometryEngine.distancePointToSegmentMm(pointerMm, candidate.startMm, candidate.endMm)
+            val threshold = maxOf(candidate.thicknessMm * 0.5, 60.0) + wallSwitchToleranceMm
+            if (d <= threshold && d + 20.0 < distToCurrent && d < bestOtherDist) {
+                bestOtherDist = d
+                targetWall = candidate
+            }
+        }
+
+        val maxW = maxOf(100.0, targetWall.lengthMm * 0.95)
+        val clampedWidth = opening.widthMm.coerceAtMost(maxW).coerceAtLeast(minOf(300.0, maxW))
         val newOffset = ObjectSnapEngine.projectOffsetAlongWall(
             pointMm = pointerMm,
-            wall = wall,
-            widthMm = opening.widthMm,
+            wall = targetWall,
+            widthMm = clampedWidth,
             snapStepMm = project.settings.snapStep.stepMm
         )
         ensureDragSnapshot()
@@ -511,7 +432,15 @@ class EditorViewModel(
             val p = state.project ?: return@update state
             state.copy(
                 project = p.copy(
-                    openings = p.openings.map { if (it.id == openingId) it.copy(offsetAlongWallMm = newOffset) else it }
+                    openings = p.openings.map {
+                        if (it.id == openingId) {
+                            it.copy(
+                                wallId = targetWall.id,
+                                widthMm = clampedWidth,
+                                offsetAlongWallMm = newOffset
+                            )
+                        } else it
+                    }
                 ),
                 saveStatus = SaveStatus.SAVING
             )
@@ -524,6 +453,15 @@ class EditorViewModel(
         heightMm: Double,
         sillHeightMm: Double
     ) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Opening is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             val wallsById = current.walls.associateBy { it.id }
             current.copy(
@@ -531,7 +469,8 @@ class EditorViewModel(
                     if (op.id != openingId) op
                     else {
                         val wallLen = wallsById[op.wallId]?.lengthMm ?: 4000.0
-                        val clampedW = widthMm.coerceIn(300.0, wallLen * 0.95)
+                        val maxW = maxOf(100.0, wallLen * 0.95)
+                        val clampedW = widthMm.coerceIn(minOf(300.0, maxW), maxW)
                         op.copy(
                             widthMm = clampedW,
                             heightMm = heightMm.coerceIn(300.0, 4500.0),
@@ -544,7 +483,51 @@ class EditorViewModel(
         }
     }
 
+    fun updateDoorProperties(
+        openingId: String,
+        widthMm: Double,
+        heightMm: Double,
+        hingeAtStart: Boolean,
+        swingSide: Int
+    ) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Door is locked — unlock first to edit")
+            return
+        }
+        mutateProject { current ->
+            val wallsById = current.walls.associateBy { it.id }
+            current.copy(
+                openings = current.openings.map { op ->
+                    if (op.id != openingId) op
+                    else {
+                        val wallLen = wallsById[op.wallId]?.lengthMm ?: 4000.0
+                        val maxW = maxOf(100.0, wallLen * 0.95)
+                        val clampedW = widthMm.coerceIn(minOf(300.0, maxW), maxW)
+                        op.copy(
+                            widthMm = clampedW,
+                            heightMm = heightMm.coerceIn(300.0, 4500.0),
+                            hingeAtStart = hingeAtStart,
+                            swingSide = if (swingSide >= 0) 1 else -1,
+                            offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(op.offsetAlongWallMm, clampedW, wallLen)
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun flipDoorSwingSide(openingId: String) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Door is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             current.copy(
                 openings = current.openings.map { op ->
@@ -555,6 +538,12 @@ class EditorViewModel(
     }
 
     fun flipDoorHingeSide(openingId: String) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Door is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             current.copy(
                 openings = current.openings.map { op ->
@@ -679,6 +668,12 @@ class EditorViewModel(
         rotationDeg: Float,
         colorArgb: Long
     ) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.furniture?.firstOrNull { it.id == furnitureId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("${existing.name} is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             current.copy(
                 furniture = current.furniture.map { item ->
@@ -696,6 +691,12 @@ class EditorViewModel(
     }
 
     fun rotateFurnitureBy(furnitureId: String, deltaDeg: Float) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.furniture?.firstOrNull { it.id == furnitureId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("${existing.name} is locked")
+            return
+        }
         mutateProject { current ->
             current.copy(
                 furniture = current.furniture.map { item ->
@@ -1346,51 +1347,264 @@ class EditorViewModel(
     }
 
     // -------------------------------------------------------------------------
-    // Selection, Dragging & Property Updates
+    // Selection, Overlap Cycling, Dragging & Long-Press Menu
     // -------------------------------------------------------------------------
 
-    fun selectAt(pointMm: PointMm, toleranceMm: Double): SelectionTarget? {
+    fun selectAt(
+        pointMm: PointMm,
+        toleranceMm: Double,
+        cycleOnSameSpot: Boolean = true
+    ): SelectionTarget? {
         val project = _uiState.value.project ?: return null
-        val target: SelectionTarget? =
-            ObjectSnapEngine.hitTestOpening(pointMm, project.openings, project.walls, toleranceMm)
-                ?.let { SelectionTarget.OpeningTarget(it.id) }
-                ?: ObjectSnapEngine.hitTestFurniture(pointMm, project.furniture, toleranceMm)
-                    ?.let { SelectionTarget.FurnitureTarget(it.id) }
-                ?: GeometryEngine.hitTestDimension(pointMm, project.dimensions, toleranceMm)
-                    ?.let { SelectionTarget.DimensionTarget(it.id) }
-                ?: GeometryEngine.hitTestLabel(pointMm, project.labels, toleranceMm * 1.4)
-                    ?.let { SelectionTarget.LabelTarget(it.id) }
-                ?: GeometryEngine.hitTestWall(pointMm, project.walls, toleranceMm)
-                    ?.let { SelectionTarget.WallTarget(it.id) }
-                ?: GeometryEngine.hitTestFreehandNote(pointMm, project.freehandNotes, toleranceMm)
-                    ?.let { SelectionTarget.NoteTarget(it.id) }
-                ?: GeometryEngine.hitTestRoom(pointMm, project.rooms)
-                    ?.let { SelectionTarget.RoomTarget(it.id) }
-
-        _uiState.update { state ->
-            val nextSet = when {
-                target == null && !state.isMultiSelectMode -> emptySet()
-                target == null -> state.selectedTargets
-                state.isMultiSelectMode -> {
-                    if (target in state.selectedTargets) state.selectedTargets - target
-                    else state.selectedTargets + target
-                }
-                else -> {
-                    // Keep multi-selection intact if user taps an already-selected item to drag the group
-                    if (target in state.selectedTargets && state.selectedTargets.size > 1) {
-                        state.selectedTargets
-                    } else {
-                        setOf(target)
-                    }
-                }
+        val hits = ObjectSnapEngine.hitTestAllOrdered(project, pointMm, toleranceMm)
+        if (hits.isEmpty()) {
+            lastTapCyclePointMm = null
+            lastTapCycleHits = emptyList()
+            _uiState.update { state ->
+                state.copy(
+                    selectedTargets = if (state.isMultiSelectMode) state.selectedTargets else emptySet(),
+                    longPressMenu = null
+                )
             }
-            state.copy(selectedTargets = nextSet)
+            return null
         }
-        return target
+
+        val stateBefore = _uiState.value
+        if (stateBefore.isMultiSelectMode) {
+            val topHit = hits.first()
+            _uiState.update { state ->
+                val nextSet = if (topHit in state.selectedTargets) {
+                    state.selectedTargets - topHit
+                } else {
+                    state.selectedTargets + topHit
+                }
+                state.copy(selectedTargets = nextSet, longPressMenu = null)
+            }
+            return topHit
+        }
+
+        // Preserve multi-selection intact if user taps an already-selected item to drag the group
+        if (stateBefore.selectedTargets.size > 1) {
+            val existingHit = hits.firstOrNull { it in stateBefore.selectedTargets }
+            if (existingHit != null) {
+                _uiState.update { it.copy(longPressMenu = null) }
+                return existingHit
+            }
+        }
+
+        val currentSingle = stateBefore.singleSelection
+        val isNearLastTap = lastTapCyclePointMm?.let { prev ->
+            pointMm.distanceTo(prev) <= maxOf(toleranceMm * 1.15, 30.0)
+        } == true
+
+        val chosen = if (cycleOnSameSpot && currentSingle != null && currentSingle in hits && isNearLastTap && hits.size > 1) {
+            val idx = hits.indexOf(currentSingle)
+            hits[(idx + 1) % hits.size]
+        } else {
+            hits.first()
+        }
+
+        lastTapCyclePointMm = pointMm
+        lastTapCycleHits = hits
+        _uiState.update { it.copy(selectedTargets = setOf(chosen), longPressMenu = null) }
+        return chosen
+    }
+
+    /**
+     * Advances selection to the next overlapping object at [pointMm] when the user taps
+     * the same spot again without dragging.
+     */
+    fun cycleSelectionAt(pointMm: PointMm, toleranceMm: Double): SelectionTarget? {
+        val project = _uiState.value.project ?: return null
+        val hits = ObjectSnapEngine.hitTestAllOrdered(project, pointMm, toleranceMm)
+        if (hits.isEmpty()) {
+            clearSelection()
+            return null
+        }
+        val currentSingle = _uiState.value.singleSelection
+        val chosen = if (currentSingle != null && currentSingle in hits && hits.size > 1) {
+            hits[(hits.indexOf(currentSingle) + 1) % hits.size]
+        } else {
+            hits.first()
+        }
+        lastTapCyclePointMm = pointMm
+        lastTapCycleHits = hits
+        _uiState.update { it.copy(selectedTargets = setOf(chosen), longPressMenu = null) }
+        return chosen
+    }
+
+    /**
+     * Read-only room selection so viewers can inspect room dimensions without editing or selecting other handles.
+     */
+    fun selectRoomOnlyAt(pointMm: PointMm, edgeToleranceMm: Double = 0.0): SelectionTarget? {
+        val project = _uiState.value.project ?: return null
+        val roomTarget = GeometryEngine.hitTestRoom(pointMm, project.rooms, edgeToleranceMm)
+            ?.let { SelectionTarget.RoomTarget(it.id) }
+        _uiState.update { state ->
+            state.copy(
+                selectedTargets = if (roomTarget != null) setOf(roomTarget) else emptySet(),
+                longPressMenu = null
+            )
+        }
+        return roomTarget
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedTargets = emptySet(), activeGuides = emptyList()) }
+        lastTapCyclePointMm = null
+        lastTapCycleHits = emptyList()
+        _uiState.update {
+            it.copy(
+                selectedTargets = emptySet(),
+                activeGuides = emptyList(),
+                longPressMenu = null
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Long-Press Menu (Walls, Doors & Windows) + Move / Edit / Delete
+    // -------------------------------------------------------------------------
+
+    fun isTargetLocked(project: Project, target: SelectionTarget): Boolean = when (target) {
+        is SelectionTarget.WallTarget -> project.walls.firstOrNull { it.id == target.wallId }?.isLocked == true
+        is SelectionTarget.OpeningTarget -> project.openings.firstOrNull { it.id == target.openingId }?.isLocked == true
+        is SelectionTarget.FurnitureTarget -> project.furniture.firstOrNull { it.id == target.furnitureId }?.isLocked == true
+        is SelectionTarget.RoomTarget -> project.rooms.firstOrNull { it.id == target.roomId }?.isLocked == true
+        is SelectionTarget.LabelTarget -> project.labels.firstOrNull { it.id == target.labelId }?.isLocked == true
+        is SelectionTarget.NoteTarget -> project.freehandNotes.firstOrNull { it.id == target.noteId }?.isLocked == true
+        is SelectionTarget.DimensionTarget -> project.dimensions.firstOrNull { it.id == target.dimensionId }?.isLocked == true
+    }
+
+    fun openLongPressMenu(target: SelectionTarget, anchorScreenPx: Offset) {
+        if (target !is SelectionTarget.WallTarget && target !is SelectionTarget.OpeningTarget) return
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val exists = when (target) {
+            is SelectionTarget.WallTarget -> project.walls.any { it.id == target.wallId }
+            is SelectionTarget.OpeningTarget -> project.openings.any { it.id == target.openingId }
+        }
+        if (!exists) return
+        _uiState.update {
+            it.copy(
+                selectedTargets = setOf(target),
+                longPressMenu = LongPressObjectMenuState(target = target, anchorScreenPx = anchorScreenPx),
+                pendingMoveTarget = null,
+                editingTarget = null
+            )
+        }
+    }
+
+    fun dismissLongPressMenu() {
+        _uiState.update { it.copy(longPressMenu = null) }
+    }
+
+    fun openEditForTarget(target: SelectionTarget) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        if (isTargetLocked(project, target)) {
+            showTransientBanner("Object is locked — unlock first to edit")
+            _uiState.update { it.copy(longPressMenu = null) }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                selectedTargets = setOf(target),
+                longPressMenu = null,
+                pendingMoveTarget = null,
+                editingTarget = target
+            )
+        }
+    }
+
+    fun dismissEditDialog() {
+        _uiState.update { it.copy(editingTarget = null) }
+    }
+
+    fun startMoveFromLongPress(target: SelectionTarget) {
+        if (target !is SelectionTarget.WallTarget && target !is SelectionTarget.OpeningTarget) return
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        if (isTargetLocked(project, target)) {
+            showTransientBanner("Object is locked — unlock first to move")
+            _uiState.update { it.copy(longPressMenu = null) }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                selectedTargets = setOf(target),
+                longPressMenu = null,
+                editingTarget = null,
+                pendingMoveTarget = target
+            )
+        }
+        showTransientBanner("Drag to move · Release to drop")
+    }
+
+    fun completePendingMove() {
+        endDragMutation()
+        _uiState.update { it.copy(pendingMoveTarget = null) }
+    }
+
+    fun cancelPendingMove() {
+        cancelDragMutation()
+        _uiState.update { it.copy(pendingMoveTarget = null) }
+    }
+
+    fun deleteTarget(target: SelectionTarget) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        if (isTargetLocked(project, target)) {
+            showTransientBanner("Object is locked — unlock first to delete")
+            _uiState.update { it.copy(longPressMenu = null) }
+            return
+        }
+        mutateProject { current ->
+            when (target) {
+                is SelectionTarget.WallTarget -> current.copy(
+                    walls = current.walls.filterNot { it.id == target.wallId },
+                    openings = current.openings.filterNot { it.wallId == target.wallId }
+                )
+                is SelectionTarget.OpeningTarget -> current.copy(
+                    openings = current.openings.filterNot { it.id == target.openingId }
+                )
+                is SelectionTarget.FurnitureTarget -> current.copy(
+                    furniture = current.furniture.filterNot { it.id == target.furnitureId }
+                )
+                is SelectionTarget.RoomTarget -> current.copy(
+                    rooms = current.rooms.filterNot { it.id == target.roomId }
+                )
+                is SelectionTarget.LabelTarget -> current.copy(
+                    labels = current.labels.filterNot { it.id == target.labelId }
+                )
+                is SelectionTarget.NoteTarget -> current.copy(
+                    freehandNotes = current.freehandNotes.filterNot { it.id == target.noteId }
+                )
+                is SelectionTarget.DimensionTarget -> current.copy(
+                    dimensions = current.dimensions.filterNot { it.id == target.dimensionId }
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                selectedTargets = it.selectedTargets - target,
+                longPressMenu = null,
+                editingTarget = if (it.editingTarget == target) null else it.editingTarget,
+                pendingMoveTarget = if (it.pendingMoveTarget == target) null else it.pendingMoveTarget,
+                activeGuides = emptyList()
+            )
+        }
     }
 
     fun beginDragMutation() {
@@ -1405,6 +1619,29 @@ class EditorViewModel(
         _uiState.update { it.copy(activeGuides = emptyList()) }
     }
 
+    /**
+     * Aborts an in-progress drag (for example when a second finger touches down to pan/zoom)
+     * by restoring the pre-drag snapshot without modifying the plan or leaving an undo entry.
+     */
+    fun cancelDragMutation() {
+        if (activeDragSnapshotTaken && undoStack.isNotEmpty()) {
+            val original = undoStack.removeLast()
+            activeDragSnapshotTaken = false
+            _uiState.update {
+                it.copy(
+                    project = original,
+                    activeGuides = emptyList(),
+                    canUndo = undoStack.isNotEmpty(),
+                    undoCount = undoStack.size,
+                    saveStatus = SaveStatus.SAVED
+                )
+            }
+        } else {
+            activeDragSnapshotTaken = false
+            _uiState.update { it.copy(activeGuides = emptyList()) }
+        }
+    }
+
     fun dragWallEndpoint(
         wallId: String,
         isStartEndpoint: Boolean,
@@ -1414,20 +1651,67 @@ class EditorViewModel(
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
         val wall = project.walls.firstOrNull { it.id == wallId } ?: return
-        if (wall.isLocked) return
+        if (wall.isLocked) {
+            showTransientBanner("Wall is locked")
+            return
+        }
+        val oldCorner = if (isStartEndpoint) wall.startMm else wall.endMm
         val anchor = if (isStartEndpoint) wall.endMm else wall.startMm
 
-        val snapped = GeometryEngine.findNearestEndpoint(rawTargetMm, project.walls, endpointSnapToleranceMm, excludeWallId = wallId)
+        // Exclude walls connected at this moving corner from snap targets so the corner moves smoothly
+        val connectedWallIds = project.walls
+            .filter { other ->
+                other.id != wallId &&
+                    (other.startMm.distanceTo(oldCorner) <= CORNER_CONNECTION_TOLERANCE_MM ||
+                        other.endMm.distanceTo(oldCorner) <= CORNER_CONNECTION_TOLERANCE_MM)
+            }
+            .map { it.id }
+            .toSet()
+
+        val snapCandidates = project.walls.filter { it.id != wallId && it.id !in connectedWallIds }
+        val snapped = GeometryEngine.findNearestEndpoint(rawTargetMm, snapCandidates, endpointSnapToleranceMm)
             ?: GeometryEngine.snapToStep(rawTargetMm, project.settings.snapStep.stepMm)
 
         if (anchor.distanceTo(snapped) < GeometryEngine.MIN_WALL_LENGTH_MM) return
 
         ensureDragSnapshot()
-        val updatedWall = if (isStartEndpoint) wall.copy(startMm = snapped) else wall.copy(endMm = snapped)
         _uiState.update { state ->
             val p = state.project ?: return@update state
+            val updatedWalls = p.walls.map { w ->
+                when {
+                    w.id == wallId -> if (isStartEndpoint) w.copy(startMm = snapped) else w.copy(endMm = snapped)
+                    w.id in connectedWallIds && !w.isLocked -> {
+                        val moveStart = w.startMm.distanceTo(oldCorner) <= CORNER_CONNECTION_TOLERANCE_MM
+                        val moveEnd = w.endMm.distanceTo(oldCorner) <= CORNER_CONNECTION_TOLERANCE_MM
+                        val nextStart = if (moveStart) snapped else w.startMm
+                        val nextEnd = if (moveEnd) snapped else w.endMm
+                        if (nextStart.distanceTo(nextEnd) >= GeometryEngine.MIN_WALL_LENGTH_MM) {
+                            w.copy(startMm = nextStart, endMm = nextEnd)
+                        } else w
+                    }
+                    else -> w
+                }
+            }
+            val wallsById = updatedWalls.associateBy { it.id }
+            val updatedOpenings = p.openings.map { op ->
+                val host = wallsById[op.wallId] ?: return@map op
+                val maxW = maxOf(100.0, host.lengthMm * 0.95)
+                val clampedW = op.widthMm.coerceAtMost(maxW)
+                op.copy(
+                    widthMm = clampedW,
+                    offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(op.offsetAlongWallMm, clampedW, host.lengthMm)
+                )
+            }
+            val updatedRooms = p.rooms.map { room ->
+                if (room.isLocked) room
+                else room.copy(
+                    polygonMm = room.polygonMm.map { pt ->
+                        if (pt.distanceTo(oldCorner) <= CORNER_CONNECTION_TOLERANCE_MM) snapped else pt
+                    }
+                )
+            }
             state.copy(
-                project = p.copy(walls = p.walls.map { if (it.id == wallId) updatedWall else it }),
+                project = p.copy(walls = updatedWalls, openings = updatedOpenings, rooms = updatedRooms),
                 saveStatus = SaveStatus.SAVING
             )
         }
@@ -1463,6 +1747,75 @@ class EditorViewModel(
         }
     }
 
+    fun dragDimensionBody(dimensionId: String, deltaMm: PointMm) {
+        if (_uiState.value.isReadOnly) return
+        val project = _uiState.value.project ?: return
+        val dim = project.dimensions.firstOrNull { it.id == dimensionId } ?: return
+        if (dim.isLocked) {
+            showTransientBanner("Dimension is locked")
+            return
+        }
+        ensureDragSnapshot()
+        _uiState.update { state ->
+            val p = state.project ?: return@update state
+            state.copy(
+                project = p.copy(
+                    dimensions = p.dimensions.map {
+                        if (it.id == dimensionId) it.copy(startMm = it.startMm + deltaMm, endMm = it.endMm + deltaMm)
+                        else it
+                    }
+                ),
+                saveStatus = SaveStatus.SAVING
+            )
+        }
+    }
+
+    fun dragFreehandNote(noteId: String, deltaMm: PointMm) {
+        if (_uiState.value.isReadOnly) return
+        val project = _uiState.value.project ?: return
+        val note = project.freehandNotes.firstOrNull { it.id == noteId } ?: return
+        if (note.isLocked) {
+            showTransientBanner("Note is locked")
+            return
+        }
+        ensureDragSnapshot()
+        _uiState.update { state ->
+            val p = state.project ?: return@update state
+            state.copy(
+                project = p.copy(
+                    freehandNotes = p.freehandNotes.map {
+                        if (it.id == noteId) {
+                            it.copy(pointsMm = it.pointsMm.map { sp -> sp.copy(x = sp.x + deltaMm.x, y = sp.y + deltaMm.y) })
+                        } else it
+                    }
+                ),
+                saveStatus = SaveStatus.SAVING
+            )
+        }
+    }
+
+    fun dragRoom(roomId: String, deltaMm: PointMm) {
+        if (_uiState.value.isReadOnly) return
+        val project = _uiState.value.project ?: return
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return
+        if (room.isLocked) {
+            showTransientBanner("Room is locked")
+            return
+        }
+        ensureDragSnapshot()
+        _uiState.update { state ->
+            val p = state.project ?: return@update state
+            state.copy(
+                project = p.copy(
+                    rooms = p.rooms.map { r ->
+                        if (r.id == roomId) r.copy(polygonMm = r.polygonMm.map { it + deltaMm }) else r
+                    }
+                ),
+                saveStatus = SaveStatus.SAVING
+            )
+        }
+    }
+
     fun dragWallBody(wallId: String, deltaMm: PointMm, snapToleranceMm: Double) {
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
@@ -1471,21 +1824,80 @@ class EditorViewModel(
             showTransientBanner("Wall is locked")
             return
         }
+        val oldStart = wall.startMm
+        val oldEnd = wall.endMm
+
+        // Identify walls sharing a corner with this wall so corners stay attached while dragging
+        val connectedWallIds = project.walls
+            .filter { other ->
+                other.id != wallId &&
+                    (other.startMm.distanceTo(oldStart) <= CORNER_CONNECTION_TOLERANCE_MM ||
+                        other.startMm.distanceTo(oldEnd) <= CORNER_CONNECTION_TOLERANCE_MM ||
+                        other.endMm.distanceTo(oldStart) <= CORNER_CONNECTION_TOLERANCE_MM ||
+                        other.endMm.distanceTo(oldEnd) <= CORNER_CONNECTION_TOLERANCE_MM)
+            }
+            .map { it.id }
+            .toSet()
+
+        val unconnectedWalls = project.walls.filter { it.id != wallId && it.id !in connectedWallIds }
         val (snappedDelta, guides) = ObjectSnapEngine.snapWallMoveDelta(
             wall = wall,
             proposedDelta = deltaMm,
-            otherWalls = project.walls,
+            otherWalls = unconnectedWalls,
             snapToleranceMm = snapToleranceMm * 0.6
         )
+
         ensureDragSnapshot()
-        val updatedWall = wall.copy(
-            startMm = wall.startMm + snappedDelta,
-            endMm = wall.endMm + snappedDelta
-        )
+        val newStart = oldStart + snappedDelta
+        val newEnd = oldEnd + snappedDelta
+
         _uiState.update { state ->
             val p = state.project ?: return@update state
+            val updatedWalls = p.walls.map { w ->
+                when {
+                    w.id == wallId -> w.copy(startMm = newStart, endMm = newEnd)
+                    w.id in connectedWallIds && !w.isLocked -> {
+                        val nextStart = when {
+                            w.startMm.distanceTo(oldStart) <= CORNER_CONNECTION_TOLERANCE_MM -> newStart
+                            w.startMm.distanceTo(oldEnd) <= CORNER_CONNECTION_TOLERANCE_MM -> newEnd
+                            else -> w.startMm
+                        }
+                        val nextEnd = when {
+                            w.endMm.distanceTo(oldStart) <= CORNER_CONNECTION_TOLERANCE_MM -> newStart
+                            w.endMm.distanceTo(oldEnd) <= CORNER_CONNECTION_TOLERANCE_MM -> newEnd
+                            else -> w.endMm
+                        }
+                        if (nextStart.distanceTo(nextEnd) >= GeometryEngine.MIN_WALL_LENGTH_MM) {
+                            w.copy(startMm = nextStart, endMm = nextEnd)
+                        } else w
+                    }
+                    else -> w
+                }
+            }
+            val wallsById = updatedWalls.associateBy { it.id }
+            val updatedOpenings = p.openings.map { op ->
+                val host = wallsById[op.wallId] ?: return@map op
+                val maxW = maxOf(100.0, host.lengthMm * 0.95)
+                val clampedW = op.widthMm.coerceAtMost(maxW)
+                op.copy(
+                    widthMm = clampedW,
+                    offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(op.offsetAlongWallMm, clampedW, host.lengthMm)
+                )
+            }
+            val updatedRooms = p.rooms.map { room ->
+                if (room.isLocked) room
+                else room.copy(
+                    polygonMm = room.polygonMm.map { pt ->
+                        when {
+                            pt.distanceTo(oldStart) <= CORNER_CONNECTION_TOLERANCE_MM -> newStart
+                            pt.distanceTo(oldEnd) <= CORNER_CONNECTION_TOLERANCE_MM -> newEnd
+                            else -> pt
+                        }
+                    }
+                )
+            }
             state.copy(
-                project = p.copy(walls = p.walls.map { if (it.id == wallId) updatedWall else it }),
+                project = p.copy(walls = updatedWalls, openings = updatedOpenings, rooms = updatedRooms),
                 activeGuides = guides,
                 saveStatus = SaveStatus.SAVING
             )
@@ -1496,7 +1908,10 @@ class EditorViewModel(
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
         val label = project.labels.firstOrNull { it.id == labelId } ?: return
-        if (label.isLocked) return
+        if (label.isLocked) {
+            showTransientBanner("Label is locked")
+            return
+        }
         ensureDragSnapshot()
         _uiState.update { state ->
             val p = state.project ?: return@update state
@@ -1514,37 +1929,115 @@ class EditorViewModel(
         thicknessMm: Double,
         colorArgb: Long
     ) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val existing = _uiState.value.project?.walls?.firstOrNull { it.id == wallId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Wall is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
-            current.copy(
-                walls = current.walls.map { wall ->
-                    if (wall.id != wallId) wall
+            val updatedWalls = current.walls.map { wall ->
+                if (wall.id != wallId) wall
+                else {
+                    val resized = if (exactLengthMm != null && abs(exactLengthMm - wall.lengthMm) > 0.5) {
+                        GeometryEngine.resizeWallFromStart(wall, exactLengthMm)
+                    } else wall
+                    resized.copy(
+                        name = name.trim(),
+                        thicknessMm = thicknessMm.coerceIn(40.0, 800.0),
+                        colorArgb = colorArgb
+                    )
+                }
+            }
+            val updatedWall = updatedWalls.firstOrNull { it.id == wallId }
+            val updatedOpenings = if (updatedWall != null) {
+                current.openings.map { op ->
+                    if (op.wallId != wallId) op
                     else {
-                        val resized = if (exactLengthMm != null && abs(exactLengthMm - wall.lengthMm) > 0.5) {
-                            GeometryEngine.resizeWallFromStart(wall, exactLengthMm)
-                        } else wall
-                        resized.copy(
-                            name = name.trim(),
-                            thicknessMm = thicknessMm.coerceIn(40.0, 800.0),
-                            colorArgb = colorArgb
+                        val maxW = maxOf(100.0, updatedWall.lengthMm * 0.95)
+                        val clampedW = op.widthMm.coerceAtMost(maxW)
+                        op.copy(
+                            widthMm = clampedW,
+                            offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(
+                                op.offsetAlongWallMm,
+                                clampedW,
+                                updatedWall.lengthMm
+                            )
                         )
                     }
                 }
-            )
+            } else current.openings
+            current.copy(walls = updatedWalls, openings = updatedOpenings)
         }
     }
 
     fun updateRoomProperties(roomId: String, name: String, colorArgb: Long) {
+        if (_uiState.value.isReadOnly) return
+        val room = _uiState.value.project?.rooms?.firstOrNull { it.id == roomId } ?: return
+        if (room.isLocked) {
+            showTransientBanner("Room is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             current.copy(
-                rooms = current.rooms.map { room ->
-                    if (room.id != roomId) room
-                    else room.copy(name = name.trim().ifEmpty { room.name }, colorArgb = colorArgb)
+                rooms = current.rooms.map { r ->
+                    if (r.id != roomId) r
+                    else r.copy(name = name.trim().ifEmpty { r.name }, colorArgb = colorArgb)
                 }
             )
         }
     }
 
+    /**
+     * Resizes a rectangular room's Width or Length from numeric input in the project's unit system.
+     * Anchors the top-left corner, moves the opposite wall, keeps connected walls, doors, and windows
+     * attached, respects locks and read-only mode, and records an atomic undo snapshot.
+     */
+    fun resizeRoomDimension(
+        roomId: String,
+        axis: RoomDimensionAxis,
+        inputText: String
+    ): Boolean {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access — cannot resize rooms")
+            return false
+        }
+        val project = _uiState.value.project ?: return false
+        val targetMm = GeometryEngine.parseLengthInputToMm(inputText, project.settings.unitSystem)
+        if (targetMm == null) {
+            showTransientBanner("Enter a valid positive ${axis.label.lowercase()}")
+            return false
+        }
+        return when (val result = RoomResizeEngine.resizeRectangularRoom(project, roomId, axis, targetMm)) {
+            is RoomResizeResult.Blocked -> {
+                showTransientBanner(result.reason)
+                false
+            }
+            is RoomResizeResult.Success -> {
+                if (result.project !== project) {
+                    mutateProject { result.project }
+                    val formatted = GeometryEngine.formatLength(
+                        targetMm,
+                        project.settings.unitSystem,
+                        project.settings.dimensionDecimals
+                    )
+                    showTransientBanner("${axis.label} updated to $formatted")
+                }
+                true
+            }
+        }
+    }
+
     fun updateLabelProperties(labelId: String, text: String, colorArgb: Long) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.labels?.firstOrNull { it.id == labelId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Label is locked — unlock first to edit")
+            return
+        }
         val clean = text.trim()
         if (clean.isEmpty()) return
         mutateProject { current ->
@@ -1557,6 +2050,12 @@ class EditorViewModel(
     }
 
     fun updateDimensionColor(dimensionId: String, colorArgb: Long) {
+        if (_uiState.value.isReadOnly) return
+        val existing = _uiState.value.project?.dimensions?.firstOrNull { it.id == dimensionId } ?: return
+        if (existing.isLocked) {
+            showTransientBanner("Dimension is locked — unlock first to edit")
+            return
+        }
         mutateProject { current ->
             current.copy(
                 dimensions = current.dimensions.map { dim ->
@@ -1720,10 +2219,12 @@ class EditorViewModel(
         autosaveJob?.cancel()
         val gen = ++saveGeneration
         autosaveJob = viewModelScope.launch {
-            withContext(NonCancellable) {
-                projectRepository.saveProject(project)
+            val savedOk = withContext(NonCancellable) {
+                runCatching {
+                    projectRepository.saveProject(project)
+                }.isSuccess
             }
-            if (gen == saveGeneration) {
+            if (savedOk && gen == saveGeneration) {
                 _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
             }
         }
@@ -1749,6 +2250,7 @@ class EditorViewModel(
         const val MAX_UNDO_STEPS = 64
         const val MORPH_DURATION_MS = 150L
         const val AUTOSAVE_DEBOUNCE_MS = 450L
+        const val CORNER_CONNECTION_TOLERANCE_MM = 25.0
     }
 
     class Factory(

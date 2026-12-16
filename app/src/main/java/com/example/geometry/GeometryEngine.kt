@@ -107,7 +107,7 @@ object GeometryEngine {
     }
 
     /**
-     * Snaps a single interactive point (used for Dimension tool, Calibration tool, hover preview).
+     * Snaps a single interactive point (used for Dimension tool and Calibration tool).
      */
     fun snapInteractivePoint(
         rawPointMm: PointMm,
@@ -646,67 +646,113 @@ object GeometryEngine {
     // Hit Testing in Millimetres
     // -------------------------------------------------------------------------
 
-    fun hitTestWall(pointMm: PointMm, walls: List<Wall>, extraToleranceMm: Double): Wall? {
-        var bestWall: Wall? = null
-        var bestDist = Double.POSITIVE_INFINITY
+    fun hitTestAllWalls(pointMm: PointMm, walls: List<Wall>, extraToleranceMm: Double): List<Wall> {
+        val matches = mutableListOf<Pair<Wall, Double>>()
         for (wall in walls) {
             val threshold = max(wall.thicknessMm * 0.5, 40.0) + extraToleranceMm
             val dist = distancePointToSegmentMm(pointMm, wall.startMm, wall.endMm)
-            if (dist <= threshold && dist < bestDist) {
-                bestDist = dist
-                bestWall = wall
+            if (dist <= threshold) {
+                matches.add(wall to dist)
             }
         }
-        return bestWall
+        return matches.sortedBy { it.second }.map { it.first }
+    }
+
+    fun hitTestWall(pointMm: PointMm, walls: List<Wall>, extraToleranceMm: Double): Wall? {
+        return hitTestAllWalls(pointMm, walls, extraToleranceMm).firstOrNull()
+    }
+
+    fun hitTestAllDimensions(pointMm: PointMm, dimensions: List<DimensionLine>, toleranceMm: Double): List<DimensionLine> {
+        val matches = mutableListOf<Pair<DimensionLine, Double>>()
+        for (dim in dimensions) {
+            val d = distancePointToSegmentMm(pointMm, dim.startMm, dim.endMm)
+            if (d <= toleranceMm) {
+                matches.add(dim to d)
+            }
+        }
+        return matches.sortedBy { it.second }.map { it.first }
     }
 
     fun hitTestDimension(pointMm: PointMm, dimensions: List<DimensionLine>, toleranceMm: Double): DimensionLine? {
-        var best: DimensionLine? = null
-        var bestDist = toleranceMm
-        for (dim in dimensions) {
-            val d = distancePointToSegmentMm(pointMm, dim.startMm, dim.endMm)
-            if (d <= bestDist) {
-                bestDist = d
-                best = dim
-            }
-        }
-        return best
+        return hitTestAllDimensions(pointMm, dimensions, toleranceMm).firstOrNull()
     }
 
-    fun hitTestRoom(pointMm: PointMm, rooms: List<Room>): Room? {
-        return rooms
-            .filter { isPointInPolygon(pointMm, it.polygonMm) }
-            .minByOrNull { polygonAreaSqM(it.polygonMm) }
+    fun hitTestAllRooms(pointMm: PointMm, rooms: List<Room>, edgeToleranceMm: Double = 0.0): List<Room> {
+        val inside = mutableListOf<Pair<Room, Double>>()
+        val nearEdge = mutableListOf<Pair<Room, Double>>()
+        for (room in rooms) {
+            if (room.polygonMm.size < 3) continue
+            if (isPointInPolygon(pointMm, room.polygonMm)) {
+                inside.add(room to polygonAreaSqM(room.polygonMm))
+            } else if (edgeToleranceMm > 0.0) {
+                var minEdgeDist = Double.POSITIVE_INFINITY
+                val n = room.polygonMm.size
+                for (i in 0 until n) {
+                    val d = distancePointToSegmentMm(pointMm, room.polygonMm[i], room.polygonMm[(i + 1) % n])
+                    if (d < minEdgeDist) minEdgeDist = d
+                }
+                if (minEdgeDist <= edgeToleranceMm) {
+                    nearEdge.add(room to minEdgeDist)
+                }
+            }
+        }
+        return inside.sortedBy { it.second }.map { it.first } +
+            nearEdge.sortedBy { it.second }.map { it.first }
+    }
+
+    fun hitTestRoom(pointMm: PointMm, rooms: List<Room>, edgeToleranceMm: Double = 0.0): Room? {
+        return hitTestAllRooms(pointMm, rooms, edgeToleranceMm).firstOrNull()
+    }
+
+    fun labelHalfSizeMm(label: PlanLabel): Pair<Double, Double> {
+        val halfW = max(140.0, label.text.length * 42.0)
+        val halfH = 90.0
+        return halfW to halfH
+    }
+
+    fun hitTestAllLabels(pointMm: PointMm, labels: List<PlanLabel>, toleranceMm: Double): List<PlanLabel> {
+        val matches = mutableListOf<Triple<PlanLabel, Double, Double>>()
+        for (label in labels) {
+            val (halfW, halfH) = labelHalfSizeMm(label)
+            val dx = max(0.0, abs(pointMm.x - label.positionMm.x) - halfW)
+            val dy = max(0.0, abs(pointMm.y - label.positionMm.y) - halfH)
+            val boxDist = hypot(dx, dy)
+            if (boxDist <= toleranceMm) {
+                matches.add(Triple(label, boxDist, pointMm.distanceTo(label.positionMm)))
+            }
+        }
+        return matches.sortedWith(compareBy<Triple<PlanLabel, Double, Double>> { it.second }.thenBy { it.third })
+            .map { it.first }
     }
 
     fun hitTestLabel(pointMm: PointMm, labels: List<PlanLabel>, toleranceMm: Double): PlanLabel? {
-        return labels.minByOrNull { it.positionMm.distanceTo(pointMm) }
-            ?.takeIf { it.positionMm.distanceTo(pointMm) <= toleranceMm }
+        return hitTestAllLabels(pointMm, labels, toleranceMm).firstOrNull()
     }
 
-    fun hitTestFreehandNote(pointMm: PointMm, notes: List<FreehandNote>, toleranceMm: Double): FreehandNote? {
-        var best: FreehandNote? = null
-        var bestDist = toleranceMm
+    fun hitTestAllFreehandNotes(pointMm: PointMm, notes: List<FreehandNote>, toleranceMm: Double): List<FreehandNote> {
+        val matches = mutableListOf<Pair<FreehandNote, Double>>()
         for (note in notes) {
             val pts = note.pointsMm
             if (pts.isEmpty()) continue
+            val threshold = max(note.baseWidthMm * 0.5, 20.0) + toleranceMm
+            var minDist = Double.POSITIVE_INFINITY
             if (pts.size == 1) {
-                val d = pointMm.distanceTo(pts[0].toPointMm())
-                if (d < bestDist) {
-                    bestDist = d
-                    best = note
-                }
+                minDist = pointMm.distanceTo(pts[0].toPointMm())
             } else {
                 for (i in 1 until pts.size) {
                     val d = distancePointToSegmentMm(pointMm, pts[i - 1].toPointMm(), pts[i].toPointMm())
-                    if (d < bestDist) {
-                        bestDist = d
-                        best = note
-                    }
+                    if (d < minDist) minDist = d
                 }
             }
+            if (minDist <= threshold) {
+                matches.add(note to minDist)
+            }
         }
-        return best
+        return matches.sortedBy { it.second }.map { it.first }
+    }
+
+    fun hitTestFreehandNote(pointMm: PointMm, notes: List<FreehandNote>, toleranceMm: Double): FreehandNote? {
+        return hitTestAllFreehandNotes(pointMm, notes, toleranceMm).firstOrNull()
     }
 
     // -------------------------------------------------------------------------

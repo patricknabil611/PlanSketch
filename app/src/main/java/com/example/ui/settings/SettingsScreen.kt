@@ -68,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
@@ -75,12 +76,15 @@ import com.example.geometry.GeometryEngine
 import com.example.model.AngleSnapMode
 import com.example.model.HandednessMode
 import com.example.model.ProjectSettings
-import com.example.model.SPenBarrelAction
-import com.example.model.SPenDoubleTapAction
 import com.example.model.SnapStep
 import com.example.model.ThemeMode
 import com.example.model.UnitSystem
+import com.example.ui.common.planSketchChipBorder
+import com.example.ui.common.planSketchChipColors
+import com.example.ui.common.planSketchSwitchColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalPlanSketchColors
+import com.example.ui.theme.planSketchInputColors
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -91,15 +95,11 @@ fun SettingsScreen(
     settings: ProjectSettings,
     themeMode: ThemeMode,
     isProjectScope: Boolean,
-    sPenBarrelAction: SPenBarrelAction = SPenBarrelAction.TOGGLE_PAN_DRAW,
-    sPenDoubleTapAction: SPenDoubleTapAction = SPenDoubleTapAction.SWITCH_LAST_TOOL,
     hapticsEnabled: Boolean = true,
     oneHandedMode: Boolean = true,
     handednessMode: HandednessMode = HandednessMode.RIGHT,
     onUpdateSettings: ((ProjectSettings) -> ProjectSettings) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
-    onSelectSPenBarrelAction: ((SPenBarrelAction) -> Unit)? = null,
-    onSelectSPenDoubleTapAction: ((SPenDoubleTapAction) -> Unit)? = null,
     onToggleHaptics: ((Boolean) -> Unit)? = null,
     onToggleOneHandedMode: ((Boolean) -> Unit)? = null,
     onSelectHandednessMode: ((HandednessMode) -> Unit)? = null,
@@ -137,40 +137,47 @@ fun SettingsScreen(
         topBar = {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
                 shadowElevation = 2.dp
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onBack,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("settings_back_button")
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                 }
             }
         }
@@ -209,12 +216,16 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         UnitSystem.entries.forEach { unit ->
+                            val isSelected = settings.unitSystem == unit
                             FilterChip(
-                                selected = settings.unitSystem == unit,
+                                selected = isSelected,
                                 onClick = {
                                     onUpdateSettings { it.copy(unitSystem = unit) }
                                 },
                                 label = { Text(unit.displayName) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("unit_chip_${unit.name.lowercase()}")
@@ -239,10 +250,14 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             (0..3).forEach { dec ->
+                                val isSelected = settings.dimensionDecimals == dec
                                 FilterChip(
-                                    selected = settings.dimensionDecimals == dec,
+                                    selected = isSelected,
                                     onClick = { onUpdateSettings { it.copy(dimensionDecimals = dec) } },
                                     label = { Text(dec.toString(), fontFamily = JetBrainsMonoFontFamily) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = planSketchChipColors(),
+                                    border = planSketchChipBorder(isSelected),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("decimals_chip_$dec")
@@ -265,7 +280,7 @@ fun SettingsScreen(
                         )
                         Button(
                             onClick = onStartCalibration,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -307,6 +322,8 @@ fun SettingsScreen(
                                 }
                             },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = planSketchInputColors(),
                             suffix = { Text(gridUnit, fontFamily = JetBrainsMonoFontFamily) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier
@@ -337,10 +354,14 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         presetsMm.forEach { (label, mmVal) ->
+                            val isSelected = kotlin.math.abs(settings.gridSizeMm - mmVal) < 1.0
                             FilterChip(
-                                selected = kotlin.math.abs(settings.gridSizeMm - mmVal) < 1.0,
+                                selected = isSelected,
                                 onClick = { onUpdateSettings { it.copy(gridSizeMm = mmVal) } },
                                 label = { Text(label) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
@@ -409,10 +430,14 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SnapStep.entries.forEach { step ->
+                            val isSelected = settings.snapStep == step
                             FilterChip(
-                                selected = settings.snapStep == step,
+                                selected = isSelected,
                                 onClick = { onUpdateSettings { it.copy(snapStep = step) } },
                                 label = { Text(step.label) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("snap_step_${step.name.lowercase()}")
@@ -428,10 +453,14 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AngleSnapMode.entries.forEach { mode ->
+                            val isSelected = settings.angleSnapMode == mode
                             FilterChip(
-                                selected = settings.angleSnapMode == mode,
+                                selected = isSelected,
                                 onClick = { onUpdateSettings { it.copy(angleSnapMode = mode) } },
                                 label = { Text(mode.label) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("angle_snap_${mode.name.lowercase()}")
@@ -460,6 +489,8 @@ fun SettingsScreen(
                             label = { Text("Thickness") },
                             suffix = { Text("mm") },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = planSketchInputColors(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier
                                 .weight(1f)
@@ -476,6 +507,8 @@ fun SettingsScreen(
                             label = { Text("Height (3D)") },
                             suffix = { Text("mm") },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = planSketchInputColors(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier
                                 .weight(1f)
@@ -487,13 +520,17 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         listOf(100.0, 150.0, 200.0, 250.0).forEach { thick ->
+                            val isSelected = kotlin.math.abs(settings.defaultWallThicknessMm - thick) < 1.0
                             FilterChip(
-                                selected = kotlin.math.abs(settings.defaultWallThicknessMm - thick) < 1.0,
+                                selected = isSelected,
                                 onClick = {
                                     thicknessText = thick.toInt().toString()
                                     onUpdateSettings { it.copy(defaultWallThicknessMm = thick) }
                                 },
                                 label = { Text("${thick.toInt()} mm thick") },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
@@ -530,64 +567,13 @@ fun SettingsScreen(
                     )
                 }
 
-                // 7. S Pen Extras, Haptics & Layout
-                if (onSelectSPenBarrelAction != null || onToggleHaptics != null || onToggleOneHandedMode != null) {
+                // 7. Haptics & Layout
+                if (onToggleHaptics != null || onToggleOneHandedMode != null) {
                     SettingsSectionCard(
-                        title = stringResource(R.string.settings_spen_layout_title),
+                        title = stringResource(R.string.settings_haptics_layout_title),
                         icon = Icons.Outlined.Draw
                     ) {
-                        if (onSelectSPenBarrelAction != null) {
-                            Text(
-                                text = stringResource(R.string.settings_barrel_label),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Hover over the canvas to preview magnetic snap points. Hold or press the S Pen barrel button for instant control.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                SPenBarrelAction.entries.forEach { action ->
-                                    FilterChip(
-                                        selected = sPenBarrelAction == action,
-                                        onClick = { onSelectSPenBarrelAction(action) },
-                                        label = { Text(action.label) },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("spen_barrel_${action.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-
-                        if (onSelectSPenDoubleTapAction != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = stringResource(R.string.settings_double_tap_label),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                SPenDoubleTapAction.entries.forEach { action ->
-                                    FilterChip(
-                                        selected = sPenDoubleTapAction == action,
-                                        onClick = { onSelectSPenDoubleTapAction(action) },
-                                        label = { Text(action.label) },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("spen_double_tap_${action.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-
                         if (onToggleHaptics != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_haptics_title),
                                 subtitle = stringResource(R.string.settings_haptics_subtitle),
@@ -598,7 +584,9 @@ fun SettingsScreen(
                         }
 
                         if (onToggleOneHandedMode != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (onToggleHaptics != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_one_handed_title),
                                 subtitle = stringResource(R.string.settings_one_handed_subtitle),
@@ -617,10 +605,14 @@ fun SettingsScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     HandednessMode.entries.forEach { side ->
+                                        val isSelected = handednessMode == side
                                         FilterChip(
-                                            selected = handednessMode == side,
+                                            selected = isSelected,
                                             onClick = { onSelectHandednessMode(side) },
                                             label = { Text(side.label) },
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = planSketchChipColors(),
+                                            border = planSketchChipBorder(isSelected),
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("handedness_${side.name.lowercase()}")
@@ -640,10 +632,14 @@ fun SettingsScreen(
                     Text("App Theme", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemeMode.entries.forEach { mode ->
+                            val isSelected = themeMode == mode
                             FilterChip(
-                                selected = themeMode == mode,
+                                selected = isSelected,
                                 onClick = { onSelectThemeMode(mode) },
                                 label = { Text(mode.displayName) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = planSketchChipColors(),
+                                border = planSketchChipBorder(isSelected),
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
@@ -656,7 +652,8 @@ fun SettingsScreen(
                                 onSaveAsGlobalDefaults()
                                 savedDefaultsFeedback = true
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, LocalPlanSketchColors.current.inputBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .minimumInteractiveComponentSize()
@@ -745,9 +742,10 @@ private fun SettingsSectionCard(
     content: @Composable () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -761,22 +759,23 @@ private fun SettingsSectionCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(34.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    color = LocalPlanSketchColors.current.segmentedBackground,
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -811,6 +810,7 @@ private fun SettingsSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = planSketchSwitchColors(),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .testTag(testTag)

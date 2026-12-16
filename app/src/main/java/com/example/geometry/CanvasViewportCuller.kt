@@ -2,7 +2,6 @@ package com.example.geometry
 
 import androidx.compose.ui.geometry.Offset
 import com.example.model.DimensionLine
-import com.example.model.EditorTool
 import com.example.model.FreehandNote
 import com.example.model.FurnitureItem
 import com.example.model.OpeningKind
@@ -10,7 +9,6 @@ import com.example.model.PlanLabel
 import com.example.model.PointMm
 import com.example.model.Project
 import com.example.model.Room
-import com.example.model.SnapPreviewKind
 import com.example.model.ViewportCamera
 import com.example.model.Wall
 import com.example.model.WallOpening
@@ -66,12 +64,6 @@ data class FloorPlanRenderCache(
     val dimensions: List<CachedDimension>,
     val labels: List<CachedLabel>,
     val totalObjectCount: Int
-)
-
-data class HoverSnapPreview(
-    val snappedMm: PointMm,
-    val kind: SnapPreviewKind,
-    val secondaryAnchorMm: PointMm? = null
 )
 
 /**
@@ -265,92 +257,5 @@ object CanvasViewportCuller {
         for (d in cache.dimensions) if (rectsIntersect(d.boundsMm, visibleRect)) count++
         for (l in cache.labels) if (rectsIntersect(l.boundsMm, visibleRect)) count++
         return count
-    }
-
-    /**
-     * Computes rich S Pen hover snap preview (wall endpoint magnet, on-wall snap for doors/windows,
-     * furniture corner alignment, or grid intersection).
-     */
-    fun computeHoverSnapPreview(
-        rawWorldMm: PointMm,
-        tool: EditorTool,
-        project: Project,
-        snapToleranceMm: Double
-    ): HoverSnapPreview {
-        // 1. For Door / Window tools, prioritize snapping directly onto the nearest wall segment
-        if (tool == EditorTool.DOOR || tool == EditorTool.WINDOW) {
-            val nearestWall = GeometryEngine.hitTestWall(rawWorldMm, project.walls, snapToleranceMm * 1.8)
-            if (nearestWall != null) {
-                val width = if (tool == EditorTool.DOOR) 900.0 else 1200.0
-                val offset = ObjectSnapEngine.projectOffsetAlongWall(
-                    pointMm = rawWorldMm,
-                    wall = nearestWall,
-                    widthMm = width.coerceAtMost(nearestWall.lengthMm * 0.92),
-                    snapStepMm = project.settings.snapStep.stepMm
-                )
-                val len = nearestWall.lengthMm.coerceAtLeast(1.0)
-                val ux = (nearestWall.endMm.x - nearestWall.startMm.x) / len
-                val uy = (nearestWall.endMm.y - nearestWall.startMm.y) / len
-                val pt = PointMm(
-                    nearestWall.startMm.x + ux * offset,
-                    nearestWall.startMm.y + uy * offset
-                )
-                return HoverSnapPreview(snappedMm = pt, kind = SnapPreviewKind.WALL)
-            }
-        }
-
-        // 2. Wall endpoint magnetic snap
-        val nearestEndpoint = GeometryEngine.findNearestEndpoint(
-            point = rawWorldMm,
-            walls = project.walls,
-            toleranceMm = snapToleranceMm
-        )
-        if (nearestEndpoint != null) {
-            return HoverSnapPreview(snappedMm = nearestEndpoint, kind = SnapPreviewKind.ENDPOINT)
-        }
-
-        // 3. Wall midpoint snap when drafting walls or measuring
-        if (tool == EditorTool.WALL || tool == EditorTool.DIMENSION || tool == EditorTool.CALIBRATE) {
-            var bestMid: PointMm? = null
-            var bestDist = snapToleranceMm * 0.85
-            for (w in project.walls) {
-                val mid = w.midpointMm
-                val d = rawWorldMm.distanceTo(mid)
-                if (d < bestDist) {
-                    bestDist = d
-                    bestMid = mid
-                }
-            }
-            if (bestMid != null) {
-                return HoverSnapPreview(snappedMm = bestMid, kind = SnapPreviewKind.WALL)
-            }
-        }
-
-        // 4. Furniture corner snap in Select / Dimension mode
-        if (tool == EditorTool.SELECT || tool == EditorTool.DIMENSION) {
-            var bestCorner: PointMm? = null
-            var bestDist = snapToleranceMm * 0.85
-            for (item in project.furniture) {
-                for (corner in ObjectSnapEngine.furnitureCornersMm(item)) {
-                    val d = rawWorldMm.distanceTo(corner)
-                    if (d < bestDist) {
-                        bestDist = d
-                        bestCorner = corner
-                    }
-                }
-            }
-            if (bestCorner != null) {
-                return HoverSnapPreview(snappedMm = bestCorner, kind = SnapPreviewKind.FURNITURE)
-            }
-        }
-
-        // 5. Grid / snap-step intersection
-        val step = project.settings.snapStep.stepMm
-        if (step != null && step > 0.0) {
-            val snapped = GeometryEngine.snapToStep(rawWorldMm, step)
-            return HoverSnapPreview(snappedMm = snapped, kind = SnapPreviewKind.GRID)
-        }
-
-        return HoverSnapPreview(snappedMm = rawWorldMm, kind = SnapPreviewKind.NONE)
     }
 }

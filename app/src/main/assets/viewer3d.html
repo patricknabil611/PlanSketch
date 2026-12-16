@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #E8EEF5;
+      background: #EFF7F5;
       touch-action: none;
       -webkit-user-select: none;
       user-select: none;
@@ -74,7 +74,7 @@
 
       const container = document.getElementById('viewport');
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color('#E8EEF5');
+      scene.background = new THREE.Color('#EFF7F5');
 
       const camera = new THREE.PerspectiveCamera(
         48,
@@ -98,10 +98,10 @@
       container.appendChild(renderer.domElement);
 
       // Lighting rig
-      const hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0x8d867a, 0.85);
+      const hemiLight = new THREE.HemisphereLight(0xf4faf9, 0x8da19d, 0.85);
       scene.add(hemiLight);
 
-      const sunLight = new THREE.DirectionalLight(0xfff6e8, 1.35);
+      const sunLight = new THREE.DirectionalLight(0xfffdf9, 1.35);
       sunLight.position.set(12, 18, 10);
       sunLight.castShadow = true;
       sunLight.shadow.mapSize.width = 2048;
@@ -111,7 +111,7 @@
       sunLight.shadow.bias = -0.0005;
       scene.add(sunLight);
 
-      const fillLight = new THREE.DirectionalLight(0xcfe0ff, 0.35);
+      const fillLight = new THREE.DirectionalLight(0xcdebe4, 0.35);
       fillLight.position.set(-10, 8, -12);
       scene.add(fillLight);
 
@@ -198,20 +198,20 @@
         ctx.quadraticCurveTo(2, 2, r, 2);
         ctx.closePath();
 
-        ctx.fillStyle = isNight ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+        ctx.fillStyle = isNight ? 'rgba(21, 38, 36, 0.92)' : 'rgba(255, 255, 255, 0.94)';
         ctx.fill();
         ctx.lineWidth = 2.5 * dpr;
-        ctx.strokeStyle = isNight ? 'rgba(148, 163, 184, 0.55)' : 'rgba(30, 64, 175, 0.28)';
+        ctx.strokeStyle = isNight ? 'rgba(95, 208, 194, 0.45)' : 'rgba(11, 110, 102, 0.32)';
         ctx.stroke();
 
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = titleFont;
-        ctx.fillStyle = isNight ? '#F8FAFC' : '#0F172A';
+        ctx.fillStyle = isNight ? '#EAF5F3' : '#0F2E2B';
         ctx.fillText(name, w / 2, h * 0.36);
 
         ctx.font = subFont;
-        ctx.fillStyle = isNight ? '#7DD3FC' : '#1D4ED8';
+        ctx.fillStyle = isNight ? '#5FD0C2' : '#0B6E66';
         ctx.fillText(areaLabel, w / 2, h * 0.72);
 
         const tex = new THREE.CanvasTexture(canvas);
@@ -424,7 +424,7 @@
           metalness: 0.1
         });
         const glassMat = new THREE.MeshStandardMaterial({
-          color: 0x93c5fd,
+          color: 0x8ad6cc,
           roughness: 0.08,
           metalness: 0.25,
           transparent: true,
@@ -491,7 +491,7 @@
         groundPlane = new THREE.Mesh(
           new THREE.PlaneGeometry(span * 3.5, span * 3.5),
           new THREE.MeshStandardMaterial({
-            color: state.nightMode ? 0x111827 : 0xdbe3ee,
+            color: state.nightMode ? 0x10201e : 0xe4f1ee,
             roughness: 0.95,
             metalness: 0.0
           })
@@ -505,8 +505,8 @@
         groundGrid = new THREE.GridHelper(
           span * 1.6,
           gridDivs,
-          state.nightMode ? 0x334155 : 0x94a3b8,
-          state.nightMode ? 0x1e293b : 0xcbd5e1
+          state.nightMode ? 0x2b4743 : 0xc5ddd9,
+          state.nightMode ? 0x1b302d : 0xd8e8e5
         );
         groundGrid.position.y = -0.02;
         planGroup.add(groundGrid);
@@ -635,31 +635,31 @@
       function applyLightingMode(isNight, rebuildLabels = true) {
         state.nightMode = !!isNight;
         if (state.nightMode) {
-          scene.background = new THREE.Color('#0B1120');
-          document.body.style.background = '#0B1120';
-          hemiLight.color.setHex(0x334155);
-          hemiLight.groundColor.setHex(0x0f172a);
+          scene.background = new THREE.Color('#0C1716');
+          document.body.style.background = '#0C1716';
+          hemiLight.color.setHex(0x2b4743);
+          hemiLight.groundColor.setHex(0x0c1716);
           hemiLight.intensity = 0.45;
-          sunLight.color.setHex(0x8bb8ff);
+          sunLight.color.setHex(0x88ddd2);
           sunLight.intensity = 0.50;
           sunLight.position.set(-10, 16, -8);
           fillLight.intensity = 0.15;
           renderer.toneMappingExposure = 1.15;
           nightLightsGroup.visible = true;
-          if (groundPlane) groundPlane.material.color.setHex(0x111827);
+          if (groundPlane) groundPlane.material.color.setHex(0x10201e);
         } else {
-          scene.background = new THREE.Color('#E8EEF5');
-          document.body.style.background = '#E8EEF5';
-          hemiLight.color.setHex(0xf6f9ff);
-          hemiLight.groundColor.setHex(0x8d867a);
+          scene.background = new THREE.Color('#EFF7F5');
+          document.body.style.background = '#EFF7F5';
+          hemiLight.color.setHex(0xf4faf9);
+          hemiLight.groundColor.setHex(0x8da19d);
           hemiLight.intensity = 0.85;
-          sunLight.color.setHex(0xfff6e8);
+          sunLight.color.setHex(0xfffdf9);
           sunLight.intensity = 1.35;
           sunLight.position.set(12, 18, 10);
           fillLight.intensity = 0.35;
           renderer.toneMappingExposure = 1.05;
           nightLightsGroup.visible = false;
-          if (groundPlane) groundPlane.material.color.setHex(0xdbe3ee);
+          if (groundPlane) groundPlane.material.color.setHex(0xe4f1ee);
         }
 
         if (rebuildLabels && state.sceneData && labelSprites.length > 0) {

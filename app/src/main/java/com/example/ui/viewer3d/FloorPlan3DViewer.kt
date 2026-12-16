@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -80,12 +79,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.export.ExportFileManager
 import com.example.geometry.GeometryEngine
 import com.example.model.Project
+import com.example.ui.common.planSketchChipBorder
+import com.example.ui.common.planSketchChipColors
+import com.example.ui.theme.LocalPlanSketchColors
 import com.example.viewer3d.CameraPreset3D
 import com.example.viewer3d.FloorPlan3DSceneGenerator
 import com.example.viewer3d.Viewer3DOptions
@@ -294,41 +297,62 @@ fun FloorPlan3DViewer(
             }
         )
 
-        // Subtle read-only + wall height pill below EditorTopHud
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 2.dp,
+        // Subtle read-only + wall height pill and status toast stacked cleanly below the 2D/3D switch
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 70.dp)
+                .padding(top = 74.dp, start = 16.dp, end = 16.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 3.dp
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.ViewInAr,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "${stringResource(R.string.viewer3d_readonly_hint)} · Wall height $wallHeightFormatted",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ViewInAr,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "${stringResource(R.string.viewer3d_readonly_hint)} · Wall height $wallHeightFormatted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            statusToast?.let { toast ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        text = toast,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
 
         // Loading indicator while Three.js initializes
         if (!isViewerReady && viewerError == null) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shadowElevation = 4.dp,
                 modifier = Modifier.align(Alignment.Center)
@@ -379,6 +403,7 @@ fun FloorPlan3DViewer(
                             isViewerReady = false
                             webViewRef?.loadUrl(VIEWER_URL)
                         },
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("viewer3d_retry_button")
@@ -389,27 +414,7 @@ fun FloorPlan3DViewer(
             }
         }
 
-        // Status confirmation banner
-        statusToast?.let { toast ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
-                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 112.dp)
-            ) {
-                Text(
-                    text = toast,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
-            }
-        }
-
-        // Walkthrough eye-level step controls (1.6 m)
+        // Walkthrough eye-level step controls (1.6 m) positioned cleanly between top pill and bottom deck
         if (options.preset == CameraPreset3D.WALKTHROUGH && isViewerReady) {
             WalkthroughStepPad(
                 onStep = { forwardM, strafeM ->
@@ -419,9 +424,8 @@ fun FloorPlan3DViewer(
                     )
                 },
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 146.dp)
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp)
             )
         }
 
@@ -453,21 +457,27 @@ fun FloorPlan3DViewer(
             }
 
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 6.dp
+                shadowElevation = 5.dp
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    // Row 1: Camera Presets (Isometric, Top, Walkthrough 1.6 m)
+                    // Row 1: Camera Presets (Isometric, Top, Walkthrough 1.6 m) in segmented pill
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = LocalPlanSketchColors.current.segmentedBackground
+                    ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(4.dp)
                     ) {
                         PresetButton(
                             label = stringResource(R.string.viewer3d_preset_iso),
@@ -509,6 +519,7 @@ fun FloorPlan3DViewer(
                             }
                         )
                     }
+                    }
 
                     // Row 2: Wall Transparency, Floating Labels, Day/Night Lighting, HD PNG Export
                     Row(
@@ -527,6 +538,9 @@ fun FloorPlan3DViewer(
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = planSketchChipColors(),
+                            border = planSketchChipBorder(options.transparentWalls),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("toggle_3d_wall_transparency")
@@ -543,6 +557,9 @@ fun FloorPlan3DViewer(
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = planSketchChipColors(),
+                            border = planSketchChipBorder(options.showRoomLabels),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("toggle_3d_room_labels")
@@ -566,6 +583,9 @@ fun FloorPlan3DViewer(
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = planSketchChipColors(),
+                            border = planSketchChipBorder(options.nightMode),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("toggle_3d_lighting_mode")
@@ -581,7 +601,7 @@ fun FloorPlan3DViewer(
                                 )
                             },
                             enabled = isViewerReady && !isCapturingPng,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -626,6 +646,9 @@ fun FloorPlan3DViewer(
         }
         AlertDialog(
             onDismissRequest = { capturedPngBytes = null },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.viewer3d_screenshot_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -637,7 +660,7 @@ fun FloorPlan3DViewer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(16.dp))
                         )
                         Text(
                             text = "Resolution: ${bmp.width} × ${bmp.height} px (HD PNG)",
@@ -657,6 +680,7 @@ fun FloorPlan3DViewer(
                                     statusToast = res.getOrElse { "Save failed: ${it.message}" }
                                 }
                             },
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
@@ -674,6 +698,7 @@ fun FloorPlan3DViewer(
                                     statusToast = res.getOrElse { "Save failed: ${it.message}" }
                                 }
                             },
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
@@ -701,6 +726,7 @@ fun FloorPlan3DViewer(
                             }
                         }
                     },
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("share_3d_png_button")
@@ -732,13 +758,9 @@ private fun PresetButton(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        border = if (selected) {
-            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        },
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+        shadowElevation = if (selected) 2.dp else 0.dp,
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag(testTagName)
@@ -751,14 +773,14 @@ private fun PresetButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(17.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
             )
         }
     }

@@ -67,7 +67,7 @@ object CanvasObjectRenderer {
             val accent = when {
                 isSelected -> canvasColors.selectionAccent
                 opening.kind == OpeningKind.DOOR -> canvasColors.defaultWallOnCanvas
-                else -> Color(0xFF0284C7)
+                else -> canvasColors.windowAccent
             }
 
             // 1. Cut clean opening gap through the rendered wall
@@ -177,12 +177,29 @@ object CanvasObjectRenderer {
 
             if (isSelected) {
                 val midPx = camera.worldToScreen(geom.centerMm, w, h)
-                drawCircle(canvasColors.endpointHandleFill, radius = 6.5f * densityPx, center = midPx)
+                val endHandleRadius = 6f * densityPx
+                if (openingLenPx >= 14f * densityPx) {
+                    drawCircle(canvasColors.endpointHandleFill, radius = endHandleRadius, center = sPx)
+                    drawCircle(
+                        color = canvasColors.selectionAccent,
+                        radius = endHandleRadius,
+                        center = sPx,
+                        style = Stroke(width = 2f * densityPx)
+                    )
+                    drawCircle(canvasColors.endpointHandleFill, radius = endHandleRadius, center = ePx)
+                    drawCircle(
+                        color = canvasColors.selectionAccent,
+                        radius = endHandleRadius,
+                        center = ePx,
+                        style = Stroke(width = 2f * densityPx)
+                    )
+                }
+                drawCircle(canvasColors.endpointHandleFill, radius = 7f * densityPx, center = midPx)
                 drawCircle(
                     color = canvasColors.selectionAccent,
-                    radius = 6.5f * densityPx,
+                    radius = 7f * densityPx,
                     center = midPx,
-                    style = Stroke(width = 2.2f * densityPx)
+                    style = Stroke(width = 2.4f * densityPx)
                 )
             }
         }
@@ -407,6 +424,7 @@ object CanvasObjectRenderer {
     fun DrawScope.drawAlignmentGuides(
         guides: List<AlignmentGuideLine>,
         camera: ViewportCamera,
+        canvasColors: DraftingCanvasColors,
         densityPx: Float
     ) {
         if (guides.isEmpty()) return
@@ -415,7 +433,7 @@ object CanvasObjectRenderer {
         for (guide in guides) {
             val s = camera.worldToScreen(guide.startMm, w, h)
             val e = camera.worldToScreen(guide.endMm, w, h)
-            val color = if (guide.isWallSnap) Color(0xFF06B6D4) else Color(0xFFEC4899)
+            val color = if (guide.isWallSnap) canvasColors.wallSnapGuide else canvasColors.objectSnapGuide
             drawLine(
                 color = color,
                 start = s,

@@ -3,7 +3,9 @@ package com.example.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -36,6 +38,8 @@ private val PlanSketchLightScheme = lightColorScheme(
     surfaceContainerLow = LightSurfaceContainerLow,
     surfaceContainer = LightSurfaceContainer,
     surfaceContainerHigh = LightSurfaceContainerHigh,
+    inverseSurface = LightOnBackground,
+    inverseOnSurface = LightSurface,
     error = LightError,
     onError = LightOnError,
     errorContainer = LightErrorContainer,
@@ -66,6 +70,8 @@ private val PlanSketchDarkScheme = darkColorScheme(
     surfaceContainerLow = DarkSurfaceContainerLow,
     surfaceContainer = DarkSurfaceContainer,
     surfaceContainerHigh = DarkSurfaceContainerHigh,
+    inverseSurface = DarkOnBackground,
+    inverseOnSurface = DarkBackground,
     error = DarkError,
     onError = DarkOnError,
     errorContainer = DarkErrorContainer,
@@ -73,14 +79,34 @@ private val PlanSketchDarkScheme = darkColorScheme(
 )
 
 val PlanSketchShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
     large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 val LocalDraftingCanvasColors = staticCompositionLocalOf { LightDraftingCanvasColors }
+val LocalPlanSketchColors = staticCompositionLocalOf { LightPlanSketchExtendedColors }
+
+@Composable
+fun planSketchInputColors(): TextFieldColors {
+    val ext = LocalPlanSketchColors.current
+    val cs = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = ext.inputBackground,
+        unfocusedContainerColor = ext.inputBackground,
+        disabledContainerColor = ext.inputBackground.copy(alpha = 0.6f),
+        focusedBorderColor = cs.primary,
+        unfocusedBorderColor = ext.inputBorder,
+        disabledBorderColor = ext.inputBorder.copy(alpha = 0.5f),
+        focusedTextColor = cs.onSurface,
+        unfocusedTextColor = cs.onSurface,
+        focusedLabelColor = cs.primary,
+        unfocusedLabelColor = cs.onSurfaceVariant,
+        cursorColor = cs.primary
+    )
+}
 
 @Composable
 fun PlanSketchTheme(
@@ -94,8 +120,12 @@ fun PlanSketchTheme(
     }
     val colorScheme = if (isDark) PlanSketchDarkScheme else PlanSketchLightScheme
     val canvasColors = if (isDark) DarkDraftingCanvasColors else LightDraftingCanvasColors
+    val extendedColors = if (isDark) DarkPlanSketchExtendedColors else LightPlanSketchExtendedColors
 
-    CompositionLocalProvider(LocalDraftingCanvasColors provides canvasColors) {
+    CompositionLocalProvider(
+        LocalDraftingCanvasColors provides canvasColors,
+        LocalPlanSketchColors provides extendedColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,

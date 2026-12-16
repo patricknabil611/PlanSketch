@@ -75,17 +75,37 @@ abstract class ExportVersionedApkTask : DefaultTask() {
   @TaskAction
   fun exportApk() {
     val destination = targetApkFile.get().asFile
-    if (destination.exists()) {
+    val exportDir = destination.parentFile
+    if (!destination.exists()) {
+      val builtArtifacts = builtArtifactsLoader.get().load(apkFolder.get())
+        ?: throw GradleException("No built APK found in ${apkFolder.get().asFile.absolutePath}")
+      val sourceApk = builtArtifacts.elements.firstOrNull()?.outputFile?.let(::File)
+        ?: throw GradleException("Built APK artifact list is empty.")
+      exportDir?.mkdirs()
+      sourceApk.copyTo(destination, overwrite = false)
+      logger.lifecycle("Exported PlanSketch APK to ${destination.absolutePath}")
+    } else {
       logger.lifecycle("PlanSketch APK already exists at ${destination.absolutePath}; keeping existing file intact.")
-      return
     }
-    val builtArtifacts = builtArtifactsLoader.get().load(apkFolder.get())
-      ?: throw GradleException("No built APK found in ${apkFolder.get().asFile.absolutePath}")
-    val sourceApk = builtArtifacts.elements.firstOrNull()?.outputFile?.let(::File)
-      ?: throw GradleException("Built APK artifact list is empty.")
-    destination.parentFile?.mkdirs()
-    sourceApk.copyTo(destination, overwrite = false)
-    logger.lifecycle("Exported PlanSketch APK to ${destination.absolutePath}")
+
+    // Retain only the latest APK and the one immediately before it; delete older versions.
+    if (exportDir != null && exportDir.isDirectory) {
+      val versionApkRegex = Regex("^PlanSketch .+\\.(\\d+)\\.apk$")
+      val versionedApks = exportDir.listFiles()
+        ?.mapNotNull { file ->
+          val match = versionApkRegex.matchEntire(file.name) ?: return@mapNotNull null
+          val buildNum = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+          file to buildNum
+        }
+        ?.sortedByDescending { it.second }
+        ?: emptyList()
+
+      versionedApks.drop(2).forEach { (oldFile, _) ->
+        if (oldFile.delete()) {
+          logger.lifecycle("Deleted older APK ${oldFile.name} (keeping latest 2 versions).")
+        }
+      }
+    }
   }
 }
 

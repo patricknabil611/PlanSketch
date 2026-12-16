@@ -201,8 +201,6 @@ private fun PlanSketchApp(
             val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
             val defaultSettings by settingsViewModel.defaultSettings.collectAsStateWithLifecycle()
             val themeMode by settingsViewModel.themeMode.collectAsStateWithLifecycle()
-            val sPenBarrelAction by settingsViewModel.sPenBarrelAction.collectAsStateWithLifecycle()
-            val sPenDoubleTapAction by settingsViewModel.sPenDoubleTapAction.collectAsStateWithLifecycle()
             val hapticsEnabled by settingsViewModel.hapticsEnabled.collectAsStateWithLifecycle()
             val oneHandedMode by settingsViewModel.oneHandedMode.collectAsStateWithLifecycle()
             val handednessMode by settingsViewModel.handednessMode.collectAsStateWithLifecycle()
@@ -213,15 +211,11 @@ private fun PlanSketchApp(
                 settings = defaultSettings,
                 themeMode = themeMode,
                 isProjectScope = false,
-                sPenBarrelAction = sPenBarrelAction,
-                sPenDoubleTapAction = sPenDoubleTapAction,
                 hapticsEnabled = hapticsEnabled,
                 oneHandedMode = oneHandedMode,
                 handednessMode = handednessMode,
                 onUpdateSettings = settingsViewModel::updateDefaultSettings,
                 onSelectThemeMode = settingsViewModel::setThemeMode,
-                onSelectSPenBarrelAction = settingsViewModel::setSPenBarrelAction,
-                onSelectSPenDoubleTapAction = settingsViewModel::setSPenDoubleTapAction,
                 onToggleHaptics = settingsViewModel::setHapticsEnabled,
                 onToggleOneHandedMode = settingsViewModel::setOneHandedMode,
                 onSelectHandednessMode = settingsViewModel::setHandednessMode,

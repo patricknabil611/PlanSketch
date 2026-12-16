@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,7 +86,11 @@ import com.example.model.SelectionTarget
 import com.example.model.UnitSystem
 import com.example.model.Wall
 import com.example.model.WallOpening
+import com.example.ui.common.planSketchChipBorder
+import com.example.ui.common.planSketchChipColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalPlanSketchColors
+import com.example.ui.theme.planSketchInputColors
 import java.util.Locale
 import kotlin.math.abs
 
@@ -128,12 +133,12 @@ fun SelectionInspectorCard(
     }
 
     Card(
-        shape = if (isSidePanel) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp),
+        shape = if (isSidePanel) RoundedCornerShape(0.dp) else RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isSidePanel) 1f else 0.97f)
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isSidePanel) 1f else 0.98f)
         ),
         border = if (isSidePanel) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSidePanel) 0.dp else 8.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSidePanel) 0.dp else 6.dp),
         modifier = cardModifier
     ) {
         if (selectedTargets.size > 1) {
@@ -318,10 +323,18 @@ private fun MultiSelectionSummaryContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val extColors = LocalPlanSketchColors.current
             AlignOption.entries.forEach { option ->
                 SuggestionChip(
                     onClick = { onAlign(option) },
-                    label = { Text(option.label, style = MaterialTheme.typography.labelMedium) }
+                    label = { Text(option.label, style = MaterialTheme.typography.labelMedium) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = SuggestionChipDefaults.suggestionChipColors(
+                        containerColor = extColors.inputBackground,
+                        labelColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    border = BorderStroke(1.dp, extColors.inputBorder),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 )
             }
         }
@@ -413,6 +426,8 @@ private fun OpeningInspectorContent(
                 onValueChange = { widthText = it },
                 label = { Text("W (mm)", maxLines = 1) },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .weight(1f)
@@ -423,6 +438,8 @@ private fun OpeningInspectorContent(
                 onValueChange = { heightText = it },
                 label = { Text("H (mm)", maxLines = 1) },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .weight(1f)
@@ -433,6 +450,8 @@ private fun OpeningInspectorContent(
                 onValueChange = { sillText = it },
                 label = { Text("Sill", maxLines = 1) },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .weight(1f)
@@ -449,10 +468,14 @@ private fun OpeningInspectorContent(
         ) {
             presets.forEach { preset ->
                 val currentW = widthText.toDoubleOrNull() ?: opening.widthMm
+                val isPresetSelected = abs(currentW - preset) < 5.0
                 FilterChip(
-                    selected = abs(currentW - preset) < 5.0,
+                    selected = isPresetSelected,
                     onClick = { widthText = preset.toInt().toString() },
                     label = { Text("${preset.toInt()} mm") },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = planSketchChipColors(),
+                    border = planSketchChipBorder(isPresetSelected),
                     modifier = Modifier.minimumInteractiveComponentSize()
                 )
             }
@@ -577,6 +600,8 @@ private fun FurnitureInspectorContent(
                 onValueChange = { name = it },
                 label = { Text("Name") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 modifier = Modifier
                     .weight(1.3f)
                     .testTag("furniture_name_input")
@@ -586,6 +611,8 @@ private fun FurnitureInspectorContent(
                 onValueChange = { widthText = it },
                 label = { Text("W (mm)") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .weight(0.9f)
@@ -596,6 +623,8 @@ private fun FurnitureInspectorContent(
                 onValueChange = { depthText = it },
                 label = { Text("D (mm)") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .weight(0.9f)
@@ -615,22 +644,44 @@ private fun FurnitureInspectorContent(
                 onValueChange = { rotationText = it },
                 label = { Text("Angle °") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.width(84.dp)
             )
+            val extColors = LocalPlanSketchColors.current
+            val chipColors = SuggestionChipDefaults.suggestionChipColors(
+                containerColor = extColors.inputBackground,
+                labelColor = MaterialTheme.colorScheme.onSurface,
+                iconContentColor = MaterialTheme.colorScheme.primary
+            )
+            val chipBorder = BorderStroke(1.dp, extColors.inputBorder)
             SuggestionChip(
                 onClick = { onRotateBy(-90f) },
-                label = { Text("-90°") }
+                label = { Text("-90°") },
+                shape = RoundedCornerShape(14.dp),
+                colors = chipColors,
+                border = chipBorder,
+                modifier = Modifier.minimumInteractiveComponentSize()
             )
             SuggestionChip(
                 onClick = { onRotateBy(90f) },
                 icon = { Icon(Icons.Outlined.Rotate90DegreesCw, contentDescription = null, modifier = Modifier.size(15.dp)) },
                 label = { Text("+90°") },
-                modifier = Modifier.testTag("furniture_rotate_90_button")
+                shape = RoundedCornerShape(14.dp),
+                colors = chipColors,
+                border = chipBorder,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("furniture_rotate_90_button")
             )
             SuggestionChip(
                 onClick = { onRotateBy(15f) },
-                label = { Text("+15°") }
+                label = { Text("+15°") },
+                shape = RoundedCornerShape(14.dp),
+                colors = chipColors,
+                border = chipBorder,
+                modifier = Modifier.minimumInteractiveComponentSize()
             )
         }
 
@@ -820,6 +871,8 @@ private fun WallInspectorContent(
                 onValueChange = { name = it },
                 label = { Text("Wall name") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 modifier = Modifier
                     .weight(1.2f)
                     .testTag("wall_name_input")
@@ -829,6 +882,8 @@ private fun WallInspectorContent(
                 onValueChange = { lengthText = it },
                 label = { Text("Length (${unitSystem.suffix})") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (unitSystem == UnitSystem.FT_IN) KeyboardType.Text else KeyboardType.Decimal
                 ),
@@ -846,13 +901,18 @@ private fun WallInspectorContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(100.0, 150.0, 200.0, 250.0).forEach { preset ->
+                val isSelected = abs(thicknessMm - preset) < 2.0
                 FilterChip(
-                    selected = abs(thicknessMm - preset) < 2.0,
+                    selected = isSelected,
                     onClick = {
                         thicknessMm = preset
                         thicknessText = preset.toInt().toString()
                     },
-                    label = { Text("${preset.toInt()}mm") }
+                    label = { Text("${preset.toInt()}mm") },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = planSketchChipColors(),
+                    border = planSketchChipBorder(isSelected),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 )
             }
             OutlinedTextField(
@@ -863,6 +923,8 @@ private fun WallInspectorContent(
                 },
                 label = { Text("mm") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.width(86.dp)
             )
@@ -950,6 +1012,8 @@ private fun RoomInspectorContent(
             onValueChange = { name = it },
             label = { Text(stringResource(R.string.dialog_room_label)) },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = planSketchInputColors(),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("room_name_inspector_input")
@@ -1022,6 +1086,8 @@ private fun LabelInspectorContent(
             onValueChange = { text = it },
             label = { Text(stringResource(R.string.dialog_label_field)) },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = planSketchInputColors(),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -1062,7 +1128,7 @@ private fun FloorColorPickerRow(
         ArchitecturalPalette.roomSwatches.forEach { (label, argb) ->
             val selected = argb == selectedColor
             val displayColor = Color(argb).copy(alpha = 0.85f)
-            val checkTint = if (displayColor.luminance() > 0.55f) Color(0xFF0F172A) else Color.White
+            val checkTint = if (displayColor.luminance() > 0.55f) Color(0xFF0F2E2B) else Color.White
             Surface(
                 onClick = { onSelect(argb) },
                 shape = RoundedCornerShape(12.dp),
@@ -1128,7 +1194,7 @@ private fun SwatchRow(
         swatches.forEach { (label, argb) ->
             val selected = argb == selectedColor
             val displayColor = if (opaquePreview) Color(argb).copy(alpha = 0.78f) else Color(argb)
-            val checkTint = if (displayColor.luminance() > 0.55f) Color(0xFF0F172A) else Color.White
+            val checkTint = if (displayColor.luminance() > 0.55f) Color(0xFF0F2E2B) else Color.White
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -1178,8 +1244,12 @@ fun RoomCreationDialog(
     var name by remember(pending) { mutableStateOf("") }
     var colorArgb by remember(pending) { mutableLongStateOf(ArchitecturalPalette.FLOOR_OAK) }
 
+    val extColors = LocalPlanSketchColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
         title = {
             Column {
                 Text(stringResource(R.string.dialog_room_title))
@@ -1202,6 +1272,8 @@ fun RoomCreationDialog(
                     label = { Text(stringResource(R.string.dialog_room_label)) },
                     placeholder = { Text("Write or type room name…") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("room_name_dialog_input")
@@ -1214,7 +1286,14 @@ fun RoomCreationDialog(
                     ArchitecturalPalette.quickRoomNames.forEach { suggestion ->
                         SuggestionChip(
                             onClick = { name = suggestion },
-                            label = { Text(suggestion, style = MaterialTheme.typography.labelMedium) }
+                            label = { Text(suggestion, style = MaterialTheme.typography.labelMedium) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = SuggestionChipDefaults.suggestionChipColors(
+                                containerColor = extColors.inputBackground,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = BorderStroke(1.dp, extColors.inputBorder),
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         )
                     }
                 }
@@ -1234,13 +1313,19 @@ fun RoomCreationDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(name, colorArgb) },
-                modifier = Modifier.testTag("confirm_room_button")
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("confirm_room_button")
             ) {
                 Text(stringResource(R.string.action_create))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }
@@ -1257,6 +1342,9 @@ fun LabelCreationDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
         title = { Text(stringResource(R.string.dialog_label_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1266,6 +1354,8 @@ fun LabelCreationDialog(
                     label = { Text(stringResource(R.string.dialog_label_field)) },
                     placeholder = { Text("e.g. Entry door, Window 1.8m") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("label_dialog_input")
@@ -1281,13 +1371,19 @@ fun LabelCreationDialog(
             Button(
                 onClick = { onConfirm(text, colorArgb) },
                 enabled = text.isNotBlank(),
-                modifier = Modifier.testTag("confirm_label_button")
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("confirm_label_button")
             ) {
                 Text(stringResource(R.string.action_create))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }
@@ -1329,6 +1425,9 @@ fun CalibrationDistanceDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
         title = { Text(stringResource(R.string.calibration_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1344,6 +1443,8 @@ fun CalibrationDistanceDialog(
                     label = { Text("Real distance (${settings.unitSystem.suffix})") },
                     placeholder = { Text(placeholderHint) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (settings.unitSystem == UnitSystem.FT_IN) KeyboardType.Text else KeyboardType.Decimal
                     ),
@@ -1364,13 +1465,19 @@ fun CalibrationDistanceDialog(
             Button(
                 onClick = { onConfirm(inputText) },
                 enabled = previewFactor != null,
-                modifier = Modifier.testTag("confirm_calibration_button")
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("confirm_calibration_button")
             ) {
                 Text(stringResource(R.string.action_apply))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }

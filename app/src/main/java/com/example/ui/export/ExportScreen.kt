@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -38,9 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
@@ -94,7 +93,13 @@ import com.example.export.FloorPlanExportRenderer
 import com.example.export.PdfOrientation
 import com.example.export.PdfPaperSize
 import com.example.model.Project
+import com.example.ui.common.PlanSketchSegmentedRow
+import com.example.ui.common.planSketchChipBorder
+import com.example.ui.common.planSketchChipColors
+import com.example.ui.common.planSketchSwitchColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalPlanSketchColors
+import com.example.ui.theme.planSketchInputColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -205,40 +210,44 @@ fun ExportScreen(
                 color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 2.dp
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onBack,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("export_back_button")
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("export_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.export_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = outputSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.export_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = outputSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                 }
             }
         },
@@ -377,9 +386,10 @@ private fun ExportLivePreviewCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = modifier.testTag("export_preview_card")
     ) {
         Column(
@@ -477,46 +487,14 @@ private fun ExportControlsColumn(
 ) {
     // 1. Format & Resolution / PDF Page Setup
     ExportSectionCard(title = "Format & Output Size") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ExportOutputFormat.entries.forEach { fmt ->
-                val selected = options.format == fmt
-                Surface(
-                    onClick = { onOptionsChange(options.copy(format = fmt)) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("export_format_${fmt.name.lowercase()}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = if (fmt == ExportOutputFormat.PNG) Icons.Outlined.Image else Icons.Outlined.PictureAsPdf,
-                            contentDescription = null,
-                            tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = fmt.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
+        PlanSketchSegmentedRow(
+            items = ExportOutputFormat.entries.map { fmt ->
+                Triple(fmt.label, options.format == fmt, "export_format_${fmt.name.lowercase()}")
+            },
+            onSelect = { idx ->
+                onOptionsChange(options.copy(format = ExportOutputFormat.entries[idx]))
             }
-        }
+        )
 
         if (options.format == ExportOutputFormat.PNG) {
             Text(
@@ -529,10 +507,14 @@ private fun ExportControlsColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ExportResolutionPreset.entries.forEach { preset ->
+                    val isSelected = options.resolutionPreset == preset
                     FilterChip(
-                        selected = options.resolutionPreset == preset,
+                        selected = isSelected,
                         onClick = { onOptionsChange(options.copy(resolutionPreset = preset)) },
                         label = { Text(preset.label) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = planSketchChipColors(),
+                        border = planSketchChipBorder(isSelected),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("export_res_${preset.name.lowercase()}")
@@ -545,6 +527,8 @@ private fun ExportControlsColumn(
                     onValueChange = onCustomWidthChange,
                     label = { Text("Custom width (px, 600–8192)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -562,10 +546,14 @@ private fun ExportControlsColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PdfPaperSize.entries.forEach { paper ->
+                    val isSelected = options.paperSize == paper
                     FilterChip(
-                        selected = options.paperSize == paper,
+                        selected = isSelected,
                         onClick = { onOptionsChange(options.copy(paperSize = paper)) },
                         label = { Text("${paper.label} (${paper.shortEdgeMm.toInt()}×${paper.longEdgeMm.toInt()} mm)") },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = planSketchChipColors(),
+                        border = planSketchChipBorder(isSelected),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("export_paper_${paper.name.lowercase()}")
@@ -577,10 +565,14 @@ private fun ExportControlsColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PdfOrientation.entries.forEach { orient ->
+                    val isSelected = options.orientation == orient
                     FilterChip(
-                        selected = options.orientation == orient,
+                        selected = isSelected,
                         onClick = { onOptionsChange(options.copy(orientation = orient)) },
                         label = { Text(orient.label) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = planSketchChipColors(),
+                        border = planSketchChipBorder(isSelected),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("export_orient_${orient.name.lowercase()}")
@@ -603,15 +595,15 @@ private fun ExportControlsColumn(
                     ExportBackgroundStyle.TRANSPARENT -> Color(0xFFE2E8F0)
                     ExportBackgroundStyle.BLUEPRINT -> Color(0xFF0A2A54)
                 }
-                val checkTint = if (style == ExportBackgroundStyle.BLUEPRINT) Color.White else Color(0xFF0F172A)
+                val checkTint = if (style == ExportBackgroundStyle.BLUEPRINT) Color.White else Color(0xFF0F2E2B)
 
                 Surface(
                     onClick = { onOptionsChange(options.copy(backgroundStyle = style)) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else LocalPlanSketchColors.current.inputBackground,
                     border = BorderStroke(
                         width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        color = if (selected) MaterialTheme.colorScheme.primary else LocalPlanSketchColors.current.inputBorder
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -712,6 +704,8 @@ private fun ExportControlsColumn(
                 onValueChange = { onOptionsChange(options.copy(titleBlockProjectName = it)) },
                 label = { Text("Project name") },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = planSketchInputColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("export_tb_project_name")
@@ -726,6 +720,8 @@ private fun ExportControlsColumn(
                     label = { Text("Author") },
                     placeholder = { Text("Your name") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("export_tb_author")
@@ -735,6 +731,8 @@ private fun ExportControlsColumn(
                     onValueChange = { onOptionsChange(options.copy(titleBlockDate = it)) },
                     label = { Text("Date") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = planSketchInputColors(),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("export_tb_date")
@@ -746,6 +744,8 @@ private fun ExportControlsColumn(
                 label = { Text("Scale (optional override)") },
                 placeholder = { Text("Auto ($autoScaleHint)") },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = planSketchInputColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("export_tb_scale")
@@ -760,18 +760,20 @@ private fun ExportSectionCard(
     content: @Composable () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             content()
@@ -802,6 +804,7 @@ private fun ExportToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = planSketchSwitchColors(),
             modifier = Modifier.testTag(testTag)
         )
     }
@@ -816,6 +819,7 @@ private fun ExportActionFooter(
     onSaveDownloads: () -> Unit
 ) {
     Surface(
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 8.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -824,7 +828,7 @@ private fun ExportActionFooter(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (isExporting) {
@@ -843,6 +847,7 @@ private fun ExportActionFooter(
                 }
             }
 
+            val footerButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -851,47 +856,54 @@ private fun ExportActionFooter(
                     OutlinedButton(
                         onClick = onSaveGallery,
                         enabled = !isExporting,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, LocalPlanSketchColors.current.inputBorder),
+                        contentPadding = footerButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
                             .testTag("export_save_gallery_button")
                     ) {
-                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Gallery", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Gallery", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
                 OutlinedButton(
                     onClick = onSaveDownloads,
                     enabled = !isExporting,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, LocalPlanSketchColors.current.inputBorder),
+                    contentPadding = footerButtonPadding,
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("export_save_downloads_button")
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Downloads", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Downloads", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
                     onClick = onShare,
                     enabled = !isExporting,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = footerButtonPadding,
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("export_share_button")
                 ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = stringResource(R.string.export_action_share),
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

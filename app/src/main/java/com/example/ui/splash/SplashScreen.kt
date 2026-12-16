@@ -144,10 +144,10 @@ fun SplashScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                shadowElevation = 8.dp,
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .size(88.dp)
                     .scale(logoScale.value)
@@ -181,10 +181,10 @@ fun SplashScreen(
         }
 
         Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 2.dp,
+            shadowElevation = 3.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .alpha(contentAlpha.value)

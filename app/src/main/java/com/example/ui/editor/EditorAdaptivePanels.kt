@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,7 +44,6 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LinearScale
 import androidx.compose.material.icons.outlined.NearMe
-import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SensorDoor
 import androidx.compose.material.icons.outlined.Straighten
@@ -63,7 +62,6 @@ import androidx.compose.material.icons.rounded.Window
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,13 +105,12 @@ fun EditorLeftToolRail(
     activeTool: EditorTool,
     isFurnitureLibraryOpen: Boolean,
     isVersionHistoryOpen: Boolean,
-    isStylusPanMode: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     onSelectTool: (EditorTool) -> Unit,
     onOpenFurnitureLibrary: () -> Unit,
+    onStartCalibration: () -> Unit,
     onToggleVersionHistory: () -> Unit,
-    onToggleStylusPanMode: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     modifier: Modifier = Modifier
@@ -130,7 +127,6 @@ fun EditorLeftToolRail(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 10.dp),
@@ -140,28 +136,28 @@ fun EditorLeftToolRail(
             RailToolItem(
                 label = stringResource(R.string.tool_select),
                 icon = if (activeTool == EditorTool.SELECT) Icons.Rounded.NearMe else Icons.Outlined.NearMe,
-                selected = activeTool == EditorTool.SELECT && !isStylusPanMode,
+                selected = activeTool == EditorTool.SELECT,
                 onClick = { onSelectTool(EditorTool.SELECT) },
                 testTag = "tool_select"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_wall),
                 icon = if (activeTool == EditorTool.WALL) Icons.Rounded.LinearScale else Icons.Outlined.LinearScale,
-                selected = activeTool == EditorTool.WALL && !isStylusPanMode,
+                selected = activeTool == EditorTool.WALL,
                 onClick = { onSelectTool(EditorTool.WALL) },
                 testTag = "tool_wall"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_door),
                 icon = if (activeTool == EditorTool.DOOR) Icons.Rounded.SensorDoor else Icons.Outlined.SensorDoor,
-                selected = activeTool == EditorTool.DOOR && !isStylusPanMode,
+                selected = activeTool == EditorTool.DOOR,
                 onClick = { onSelectTool(EditorTool.DOOR) },
                 testTag = "tool_door"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_window),
                 icon = if (activeTool == EditorTool.WINDOW) Icons.Rounded.Window else Icons.Outlined.Window,
-                selected = activeTool == EditorTool.WINDOW && !isStylusPanMode,
+                selected = activeTool == EditorTool.WINDOW,
                 onClick = { onSelectTool(EditorTool.WINDOW) },
                 testTag = "tool_window"
             )
@@ -175,37 +171,44 @@ fun EditorLeftToolRail(
             RailToolItem(
                 label = stringResource(R.string.tool_room),
                 icon = if (activeTool == EditorTool.ROOM) Icons.Rounded.GridView else Icons.Outlined.GridView,
-                selected = activeTool == EditorTool.ROOM && !isStylusPanMode,
+                selected = activeTool == EditorTool.ROOM,
                 onClick = { onSelectTool(EditorTool.ROOM) },
                 testTag = "tool_room"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_dimension),
                 icon = if (activeTool == EditorTool.DIMENSION) Icons.Rounded.Straighten else Icons.Outlined.Straighten,
-                selected = activeTool == EditorTool.DIMENSION && !isStylusPanMode,
+                selected = activeTool == EditorTool.DIMENSION,
                 onClick = { onSelectTool(EditorTool.DIMENSION) },
                 testTag = "tool_dimension"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_freehand),
                 icon = if (activeTool == EditorTool.FREEHAND) Icons.Rounded.Draw else Icons.Outlined.Draw,
-                selected = activeTool == EditorTool.FREEHAND && !isStylusPanMode,
+                selected = activeTool == EditorTool.FREEHAND,
                 onClick = { onSelectTool(EditorTool.FREEHAND) },
                 testTag = "tool_freehand"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_label),
                 icon = if (activeTool == EditorTool.LABEL) Icons.Rounded.Title else Icons.Outlined.Title,
-                selected = activeTool == EditorTool.LABEL && !isStylusPanMode,
+                selected = activeTool == EditorTool.LABEL,
                 onClick = { onSelectTool(EditorTool.LABEL) },
                 testTag = "tool_label"
             )
             RailToolItem(
                 label = stringResource(R.string.tool_eraser),
                 icon = if (activeTool == EditorTool.ERASER) Icons.Rounded.AutoFixNormal else Icons.Outlined.AutoFixNormal,
-                selected = activeTool == EditorTool.ERASER && !isStylusPanMode,
+                selected = activeTool == EditorTool.ERASER,
                 onClick = { onSelectTool(EditorTool.ERASER) },
                 testTag = "tool_eraser"
+            )
+            RailToolItem(
+                label = stringResource(R.string.tool_calibrate),
+                icon = Icons.Outlined.Architecture,
+                selected = activeTool == EditorTool.CALIBRATE,
+                onClick = onStartCalibration,
+                testTag = "tool_calibrate"
             )
 
             HorizontalDivider(
@@ -213,13 +216,6 @@ fun EditorLeftToolRail(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            RailToolItem(
-                label = "Pan",
-                icon = Icons.Outlined.PanTool,
-                selected = isStylusPanMode,
-                onClick = onToggleStylusPanMode,
-                testTag = "rail_stylus_pan_toggle"
-            )
             RailToolItem(
                 label = "History",
                 icon = Icons.Outlined.History,
@@ -238,14 +234,14 @@ fun EditorLeftToolRail(
                 icon = Icons.AutoMirrored.Rounded.Undo,
                 enabled = canUndo,
                 onClick = onUndo,
-                testTag = "tool_undo"
+                testTag = "rail_tool_undo"
             )
             RailActionItem(
                 label = stringResource(R.string.action_redo),
                 icon = Icons.AutoMirrored.Rounded.Redo,
                 enabled = canRedo,
                 onClick = onRedo,
-                testTag = "tool_redo"
+                testTag = "rail_tool_redo"
             )
         }
     }
@@ -261,8 +257,8 @@ private fun RailToolItem(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
         modifier = Modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
@@ -281,14 +277,14 @@ private fun RailToolItem(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(21.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -347,10 +343,8 @@ private fun RailActionItem(
 @Composable
 fun PhoneOneHandedQuickBar(
     handedness: HandednessMode,
-    isStylusPanMode: Boolean,
     is3DMode: Boolean,
     totalAreaLabel: String?,
-    onToggleStylusPan: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSummary: () -> Unit,
     onRecenter: () -> Unit,
@@ -365,29 +359,19 @@ fun PhoneOneHandedQuickBar(
         contentAlignment = alignment
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 4.dp,
             modifier = Modifier.testTag("one_handed_quick_bar")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(
-                    onClick = onToggleStylusPan,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("one_handed_pan_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PanTool,
-                        contentDescription = stringResource(R.string.cd_stylus_pan_toggle),
-                        tint = if (isStylusPanMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 IconButton(
                     onClick = onRecenter,
                     modifier = Modifier
@@ -461,19 +445,21 @@ fun EmptyCanvasGuideOverlay(
         modifier = modifier
     ) {
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
             ),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .padding(start = 24.dp, end = 24.dp, top = 64.dp, bottom = 12.dp)
                 .widthIn(max = 360.dp)
                 .testTag("empty_canvas_guide")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -494,6 +480,7 @@ fun EmptyCanvasGuideOverlay(
                 Text(
                     text = stringResource(R.string.empty_canvas_title),
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
@@ -503,14 +490,14 @@ fun EmptyCanvasGuideOverlay(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-                FilledTonalButton(
+                Button(
                     onClick = onStartWallTool,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(Icons.Rounded.LinearScale, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sketch First Wall")
+                    Text(stringResource(R.string.empty_project_sketch_first_wall))
                 }
             }
         }

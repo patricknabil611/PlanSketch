@@ -9,8 +9,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.HandednessMode
 import com.example.model.ProjectSettings
-import com.example.model.SPenBarrelAction
-import com.example.model.SPenDoubleTapAction
 import com.example.model.ThemeMode
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -30,10 +28,7 @@ class AppPreferencesRepository(
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val HINTS_DISMISSED = booleanPreferencesKey("hints_dismissed")
-        val SPEN_ONLY_MODE = booleanPreferencesKey("spen_only_mode")
         val DEFAULT_PROJECT_SETTINGS_JSON = stringPreferencesKey("default_project_settings_json")
-        val SPEN_BARREL_ACTION = stringPreferencesKey("spen_barrel_action")
-        val SPEN_DOUBLE_TAP_ACTION = stringPreferencesKey("spen_double_tap_action")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val ONE_HANDED_MODE = booleanPreferencesKey("one_handed_mode")
         val HANDEDNESS_MODE = stringPreferencesKey("handedness_mode")
@@ -46,24 +41,6 @@ class AppPreferencesRepository(
 
     val hintsDismissed: Flow<Boolean> = context.planSketchPrefs.data.map { prefs ->
         prefs[Keys.HINTS_DISMISSED] ?: false
-    }
-
-    /**
-     * Defaults to true per S25 Ultra S Pen ergonomics:
-     * Stylus draws/selects, Finger only pans/zooms. Users can toggle to Touch Draw anytime.
-     */
-    val sPenOnlyMode: Flow<Boolean> = context.planSketchPrefs.data.map { prefs ->
-        prefs[Keys.SPEN_ONLY_MODE] ?: true
-    }
-
-    val sPenBarrelAction: Flow<SPenBarrelAction> = context.planSketchPrefs.data.map { prefs ->
-        val raw = prefs[Keys.SPEN_BARREL_ACTION] ?: SPenBarrelAction.TOGGLE_PAN_DRAW.name
-        runCatching { SPenBarrelAction.valueOf(raw) }.getOrDefault(SPenBarrelAction.TOGGLE_PAN_DRAW)
-    }
-
-    val sPenDoubleTapAction: Flow<SPenDoubleTapAction> = context.planSketchPrefs.data.map { prefs ->
-        val raw = prefs[Keys.SPEN_DOUBLE_TAP_ACTION] ?: SPenDoubleTapAction.SWITCH_LAST_TOOL.name
-        runCatching { SPenDoubleTapAction.valueOf(raw) }.getOrDefault(SPenDoubleTapAction.SWITCH_LAST_TOOL)
     }
 
     val hapticsEnabled: Flow<Boolean> = context.planSketchPrefs.data.map { prefs ->
@@ -97,18 +74,6 @@ class AppPreferencesRepository(
 
     suspend fun setHintsDismissed(dismissed: Boolean) {
         context.planSketchPrefs.edit { it[Keys.HINTS_DISMISSED] = dismissed }
-    }
-
-    suspend fun setSPenOnlyMode(enabled: Boolean) {
-        context.planSketchPrefs.edit { it[Keys.SPEN_ONLY_MODE] = enabled }
-    }
-
-    suspend fun setSPenBarrelAction(action: SPenBarrelAction) {
-        context.planSketchPrefs.edit { it[Keys.SPEN_BARREL_ACTION] = action.name }
-    }
-
-    suspend fun setSPenDoubleTapAction(action: SPenDoubleTapAction) {
-        context.planSketchPrefs.edit { it[Keys.SPEN_DOUBLE_TAP_ACTION] = action.name }
     }
 
     suspend fun setHapticsEnabled(enabled: Boolean) {

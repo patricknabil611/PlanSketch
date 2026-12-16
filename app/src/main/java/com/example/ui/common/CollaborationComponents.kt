@@ -39,13 +39,13 @@ import com.example.model.SyncIndicatorState
 import kotlin.math.abs
 
 private val avatarPalette = listOf(
-    Color(0xFF1E56A0),
-    Color(0xFF1D6F5B),
-    Color(0xFFC2592B),
-    Color(0xFF6B3FA0),
-    Color(0xFF0E7490),
-    Color(0xFF9A3412),
-    Color(0xFF3F6212)
+    Color(0xFF0B6E66),
+    Color(0xFF1F7A6F),
+    Color(0xFF2D6A4F),
+    Color(0xFF335B57),
+    Color(0xFF0F766E),
+    Color(0xFF4C6864),
+    Color(0xFF3B7A57)
 )
 
 fun avatarColorFor(seed: String): Color {

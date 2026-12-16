@@ -11,14 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -26,15 +28,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerType
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -50,13 +46,10 @@ import com.example.geometry.SnappedWallPreview
 import com.example.model.AlignmentGuideLine
 import com.example.model.ArchitecturalPalette
 import com.example.model.EditorTool
-import com.example.model.OpeningKind
 import com.example.model.PointMm
 import com.example.model.Project
 import com.example.model.ProjectSettings
-import com.example.model.SPenBarrelAction
 import com.example.model.SelectionTarget
-import com.example.model.SnapPreviewKind
 import com.example.model.StrokePointMm
 import com.example.model.UnitSystem
 import com.example.model.ViewportCamera
@@ -66,23 +59,19 @@ import com.example.ui.editor.CanvasObjectRenderer.drawMarqueeSelection
 import com.example.ui.editor.CanvasObjectRenderer.drawOpenings
 import com.example.ui.theme.DraftingCanvasColors
 import com.example.ui.theme.LocalDraftingCanvasColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-private const val PALM_REJECTION_COOLDOWN_MS = 350L
-private const val SPEN_DOUBLE_TAP_WINDOW_MS = 380L
-// Android 14+ KeyEvent.KEYCODE_STYLUS_BUTTON_* constants
-private const val KEYCODE_STYLUS_PRIMARY = 311
-private const val KEYCODE_STYLUS_SECONDARY = 312
-private const val KEYCODE_STYLUS_TERTIARY = 313
-private const val KEYCODE_STYLUS_TAIL = 314
+private const val LONG_PRESS_DURATION_MS = 500L
 
 private val DASH_SELECTION_EFFECT = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
 private val DASH_WALL_PREVIEW_EFFECT = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
-private val DASH_HOVER_TETHER_EFFECT = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
 
 private enum class SelectDragMode {
     NONE,
@@ -95,7 +84,10 @@ private enum class SelectDragMode {
     FURNITURE_ROTATE,
     DIMENSION_START,
     DIMENSION_END,
+    DIMENSION_BODY,
     LABEL,
+    NOTE_BODY,
+    ROOM_MOVE,
     GROUP_MOVE,
     MARQUEE
 }
@@ -107,10 +99,9 @@ fun FloorPlanCanvas(
     activeTool: EditorTool,
     selectedTargets: Set<SelectionTarget>,
     isMultiSelectMode: Boolean,
+    isReadOnly: Boolean,
+    pendingMoveTarget: SelectionTarget?,
     activeGuides: List<AlignmentGuideLine>,
-    sPenOnlyMode: Boolean,
-    isStylusPanMode: Boolean,
-    sPenBarrelAction: SPenBarrelAction,
     dimensionAnchorMm: PointMm?,
     calibrationPoint1Mm: PointMm?,
     pendingCalibrationPrompt: PendingCalibrationPrompt?,
@@ -118,10 +109,6 @@ fun FloorPlanCanvas(
     scaleBarBottomOffsetDp: Float = 112f,
     onCameraChange: (ViewportCamera) -> Unit,
     onCanvasSizeMeasured: (IntSize) -> Unit,
-    onStylusActivity: (Boolean) -> Unit,
-    onSPenBarrelClick: () -> Unit,
-    onSPenDoubleTap: () -> Unit,
-    onHoverSnapMagnet: () -> Unit,
     onWallStrokeFinished: (List<StrokePointMm>, Double) -> Unit,
     onFreehandStrokeFinished: (List<StrokePointMm>) -> Unit,
     onDoorTap: (PointMm, Double) -> Unit,
@@ -133,23 +120,32 @@ fun FloorPlanCanvas(
     onEraseAt: (PointMm, Double) -> Unit,
     onEraseGestureEnd: () -> Unit,
     onSelectAt: (PointMm, Double) -> SelectionTarget?,
+    onCycleSelectionAt: (PointMm, Double) -> SelectionTarget?,
     onSelectMarquee: (RectMm) -> Unit,
     onBeginDrag: () -> Unit,
     onDragWallEndpoint: (String, Boolean, PointMm, Double) -> Unit,
     onDragDimensionEndpoint: (String, Boolean, PointMm, Double) -> Unit,
+    onDragDimensionBody: (String, PointMm) -> Unit,
     onDragWallBody: (String, PointMm, Double) -> Unit,
-    onSlideOpening: (String, PointMm) -> Unit,
+    onSlideOpening: (String, PointMm, Double) -> Unit,
     onDragFurnitureTo: (String, PointMm, Double) -> Unit,
     onResizeFurniture: (String, PointMm) -> Unit,
     onRotateFurniture: (String, PointMm) -> Unit,
     onDragLabel: (String, PointMm) -> Unit,
+    onDragFreehandNote: (String, PointMm) -> Unit,
+    onDragRoom: (String, PointMm) -> Unit,
     onDragSelectedGroup: (PointMm) -> Unit,
     onEndDrag: () -> Unit,
+    onCancelDrag: () -> Unit,
+    onLongPressObject: (SelectionTarget, Offset) -> Unit,
+    onCompletePendingMove: () -> Unit,
+    onCancelPendingMove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val canvasColors = LocalDraftingCanvasColors.current
     val density = LocalDensity.current
     val densityPx = density.density
+    val canvasScope = rememberCoroutineScope()
 
     val renderCache = remember(project) { CanvasViewportCuller.buildCache(project) }
     val scratchPath = remember { Path() }
@@ -159,23 +155,49 @@ fun FloorPlanCanvas(
     var activeStroke by remember { mutableStateOf<List<StrokePointMm>>(emptyList()) }
     var activeStrokeTool by remember { mutableStateOf<EditorTool?>(null) }
     var liveWallPreview by remember { mutableStateOf<SnappedWallPreview?>(null) }
-    var hoverState by remember { mutableStateOf<HoverCursorState?>(null) }
     var marqueeRectMm by remember { mutableStateOf<RectMm?>(null) }
     var morphProgress by remember { mutableFloatStateOf(1f) }
-    var lastStylusEventTimeMs by remember { mutableLongStateOf(0L) }
-    var isStylusDownOrHovering by remember { mutableStateOf(false) }
 
     val latestProject by rememberUpdatedState(project)
     val latestCamera by rememberUpdatedState(camera)
     val latestTool by rememberUpdatedState(activeTool)
     val latestSelected by rememberUpdatedState(selectedTargets)
     val latestMultiSelect by rememberUpdatedState(isMultiSelectMode)
-    val latestSPenOnly by rememberUpdatedState(sPenOnlyMode)
-    val latestStylusPanMode by rememberUpdatedState(isStylusPanMode)
-    val latestBarrelAction by rememberUpdatedState(sPenBarrelAction)
-    val latestOnBarrelClick by rememberUpdatedState(onSPenBarrelClick)
-    val latestOnDoubleTap by rememberUpdatedState(onSPenDoubleTap)
-    val latestOnHoverSnapMagnet by rememberUpdatedState(onHoverSnapMagnet)
+    val latestReadOnly by rememberUpdatedState(isReadOnly)
+    val latestPendingMove by rememberUpdatedState(pendingMoveTarget)
+
+    val latestOnCameraChange by rememberUpdatedState(onCameraChange)
+    val latestOnWallStrokeFinished by rememberUpdatedState(onWallStrokeFinished)
+    val latestOnFreehandStrokeFinished by rememberUpdatedState(onFreehandStrokeFinished)
+    val latestOnDoorTap by rememberUpdatedState(onDoorTap)
+    val latestOnWindowTap by rememberUpdatedState(onWindowTap)
+    val latestOnRoomTap by rememberUpdatedState(onRoomTap)
+    val latestOnDimensionTap by rememberUpdatedState(onDimensionTap)
+    val latestOnCalibrationTap by rememberUpdatedState(onCalibrationTap)
+    val latestOnLabelTap by rememberUpdatedState(onLabelTap)
+    val latestOnEraseAt by rememberUpdatedState(onEraseAt)
+    val latestOnEraseGestureEnd by rememberUpdatedState(onEraseGestureEnd)
+    val latestOnSelectAt by rememberUpdatedState(onSelectAt)
+    val latestOnCycleSelectionAt by rememberUpdatedState(onCycleSelectionAt)
+    val latestOnSelectMarquee by rememberUpdatedState(onSelectMarquee)
+    val latestOnBeginDrag by rememberUpdatedState(onBeginDrag)
+    val latestOnDragWallEndpoint by rememberUpdatedState(onDragWallEndpoint)
+    val latestOnDragDimensionEndpoint by rememberUpdatedState(onDragDimensionEndpoint)
+    val latestOnDragDimensionBody by rememberUpdatedState(onDragDimensionBody)
+    val latestOnDragWallBody by rememberUpdatedState(onDragWallBody)
+    val latestOnSlideOpening by rememberUpdatedState(onSlideOpening)
+    val latestOnDragFurnitureTo by rememberUpdatedState(onDragFurnitureTo)
+    val latestOnResizeFurniture by rememberUpdatedState(onResizeFurniture)
+    val latestOnRotateFurniture by rememberUpdatedState(onRotateFurniture)
+    val latestOnDragLabel by rememberUpdatedState(onDragLabel)
+    val latestOnDragFreehandNote by rememberUpdatedState(onDragFreehandNote)
+    val latestOnDragRoom by rememberUpdatedState(onDragRoom)
+    val latestOnDragSelectedGroup by rememberUpdatedState(onDragSelectedGroup)
+    val latestOnEndDrag by rememberUpdatedState(onEndDrag)
+    val latestOnCancelDrag by rememberUpdatedState(onCancelDrag)
+    val latestOnLongPressObject by rememberUpdatedState(onLongPressObject)
+    val latestOnCompletePendingMove by rememberUpdatedState(onCompletePendingMove)
+    val latestOnCancelPendingMove by rememberUpdatedState(onCancelPendingMove)
 
     LaunchedEffect(wallMorphAnimation?.wallId) {
         val anim = wallMorphAnimation
@@ -242,7 +264,7 @@ fun FloorPlanCanvas(
     }
 
     val snapTolerancePx = with(density) { 20.dp.toPx() }
-    val hitTolerancePx = with(density) { 18.dp.toPx() }
+    val hitTolerancePx = with(density) { 24.dp.toPx() }
     val handleHitRadiusPx = with(density) { 26.dp.toPx() }
     val tapSlopPx = with(density) { 10.dp.toPx() }
     val rotateStemPx = with(density) { 28.dp.toPx() }
@@ -252,26 +274,6 @@ fun FloorPlanCanvas(
             .fillMaxSize()
             .background(canvasColors.canvasBackground)
             .testTag("floor_plan_canvas")
-            .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown) {
-                    val code = keyEvent.nativeKeyEvent.keyCode
-                    when (code) {
-                        KEYCODE_STYLUS_PRIMARY -> {
-                            latestOnBarrelClick()
-                            true
-                        }
-                        KEYCODE_STYLUS_SECONDARY,
-                        KEYCODE_STYLUS_TERTIARY,
-                        KEYCODE_STYLUS_TAIL -> {
-                            latestOnDoubleTap()
-                            true
-                        }
-                        else -> false
-                    }
-                } else {
-                    false
-                }
-            }
             .onSizeChanged { newSize ->
                 canvasSize = newSize
                 onCanvasSizeMeasured(newSize)
@@ -287,18 +289,62 @@ fun FloorPlanCanvas(
                 var lastDragWorldMm: PointMm? = null
                 var furnitureGrabOffsetMm = PointMm(0.0, 0.0)
                 var dragMovedBeyondSlop = false
+                var canCycleOnTapUp = false
+                var longPressTriggered = false
+                var isPendingMoveDrag = false
+                var longPressJob: Job? = null
 
+                var isTwoFingerGesture = false
                 var prevCentroid: Offset? = null
                 var prevSpan: Float? = null
 
-                // S Pen Barrel Button & Double-Tap tracking
-                var prevBarrelPressed = false
-                var prevStylusSecondaryPressed = false
-                var barrelUsedForPan = false
-                var lastBarrelReleaseMs = 0L
-                var stylusPanActive = false
-                var stylusPanLastPx: Offset? = null
-                var lastMagnetSnapPoint: PointMm? = null
+                fun prepareDragForTarget(
+                    target: SelectionTarget,
+                    proj: Project,
+                    worldMm: PointMm
+                ) {
+                    when (target) {
+                        is SelectionTarget.OpeningTarget -> {
+                            selectDragMode = SelectDragMode.OPENING_SLIDE
+                            dragTargetId = target.openingId
+                            latestOnBeginDrag()
+                        }
+                        is SelectionTarget.FurnitureTarget -> {
+                            val f = proj.furniture.firstOrNull { it.id == target.furnitureId }
+                            if (f != null) {
+                                furnitureGrabOffsetMm = f.centerMm - worldMm
+                                selectDragMode = SelectDragMode.FURNITURE_MOVE
+                                dragTargetId = target.furnitureId
+                                latestOnBeginDrag()
+                            }
+                        }
+                        is SelectionTarget.WallTarget -> {
+                            selectDragMode = SelectDragMode.WALL_BODY
+                            dragTargetId = target.wallId
+                            latestOnBeginDrag()
+                        }
+                        is SelectionTarget.LabelTarget -> {
+                            selectDragMode = SelectDragMode.LABEL
+                            dragTargetId = target.labelId
+                            latestOnBeginDrag()
+                        }
+                        is SelectionTarget.DimensionTarget -> {
+                            selectDragMode = SelectDragMode.DIMENSION_BODY
+                            dragTargetId = target.dimensionId
+                            latestOnBeginDrag()
+                        }
+                        is SelectionTarget.NoteTarget -> {
+                            selectDragMode = SelectDragMode.NOTE_BODY
+                            dragTargetId = target.noteId
+                            latestOnBeginDrag()
+                        }
+                        is SelectionTarget.RoomTarget -> {
+                            selectDragMode = SelectDragMode.ROOM_MOVE
+                            dragTargetId = target.roomId
+                            latestOnBeginDrag()
+                        }
+                    }
+                }
 
                 awaitPointerEventScope {
                     while (true) {
@@ -309,211 +355,84 @@ fun FloorPlanCanvas(
 
                         val cam = latestCamera
                         val proj = latestProject
-                        val nowMs = SystemClock.uptimeMillis()
+                        // All pointer types (finger, S Pen, mouse) are treated identically
+                        val pressedChanges = event.changes.filter { it.pressed }
 
-                        val anyStylusInEvent = event.changes.any {
-                            it.type == PointerType.Stylus || it.type == PointerType.Eraser
-                        }
-                        val barrelPressed = anyStylusInEvent && event.buttons.isSecondaryPressed
-                        val stylusSecondaryPressed = anyStylusInEvent && event.buttons.isTertiaryPressed
+                        // 1. Two-finger pan & pinch-zoom in EVERY tool.
+                        // Adding a second finger cancels any stroke or drag in progress without creating or mutating anything.
+                        if (pressedChanges.size >= 2) {
+                            longPressJob?.cancel()
+                            longPressJob = null
 
-                        // Hardware pen double-tap / secondary stylus button
-                        if (stylusSecondaryPressed && !prevStylusSecondaryPressed) {
-                            latestOnDoubleTap()
-                        }
-                        prevStylusSecondaryPressed = stylusSecondaryPressed
-
-                        // S Pen Barrel button rising/falling edge detection (Pan/Draw toggle, Undo, or double-press tool switch)
-                        if (barrelPressed && !prevBarrelPressed) {
-                            barrelUsedForPan = false
-                        } else if (!barrelPressed && prevBarrelPressed) {
-                            if (!barrelUsedForPan) {
-                                if (nowMs - lastBarrelReleaseMs <= SPEN_DOUBLE_TAP_WINDOW_MS) {
-                                    lastBarrelReleaseMs = 0L
-                                    latestOnDoubleTap()
-                                } else {
-                                    lastBarrelReleaseMs = nowMs
-                                    latestOnBarrelClick()
+                            if (isDrawingActive) {
+                                activeStroke = emptyList()
+                                activeStrokeTool = null
+                                liveWallPreview = null
+                                marqueeRectMm = null
+                                if (isPendingMoveDrag) {
+                                    latestOnCancelPendingMove()
+                                } else if (selectDragMode != SelectDragMode.NONE) {
+                                    latestOnCancelDrag()
                                 }
+                                isDrawingActive = false
+                                drawingPointerId = null
+                                selectDragMode = SelectDragMode.NONE
+                                dragTargetId = null
+                                canCycleOnTapUp = false
+                                longPressTriggered = false
+                                isPendingMoveDrag = false
                             }
-                            barrelUsedForPan = false
-                            stylusPanActive = false
-                            stylusPanLastPx = null
-                        }
-                        prevBarrelPressed = barrelPressed
 
-                        // 1. Stylus / Mouse Hover Tracking with rich Snap Point Preview
-                        val hoverChange = event.changes.firstOrNull { ch ->
-                            !ch.pressed && (ch.type == PointerType.Stylus || ch.type == PointerType.Eraser || ch.type == PointerType.Mouse)
-                        }
-                        if (event.type == PointerEventType.Exit) {
-                            if (hoverState != null) hoverState = null
-                            lastMagnetSnapPoint = null
-                            if (isStylusDownOrHovering && !isDrawingActive) {
-                                isStylusDownOrHovering = false
-                                onStylusActivity(false)
-                            }
-                        } else if (hoverChange != null && (event.type == PointerEventType.Enter || event.type == PointerEventType.Move)) {
-                            if (hoverChange.type == PointerType.Stylus || hoverChange.type == PointerType.Eraser) {
-                                lastStylusEventTimeMs = nowMs
-                                if (!isStylusDownOrHovering) {
-                                    isStylusDownOrHovering = true
-                                    onStylusActivity(true)
-                                }
-                                // Palm rejection while S Pen is hovering: consume simultaneous Touch contacts
-                                event.changes.forEach { ch ->
-                                    if (ch.type == PointerType.Touch) ch.consume()
-                                }
-                            }
-                            val world = cam.screenToWorld(hoverChange.position, w, h)
-                            val snapTolMm = cam.pxToMm(snapTolerancePx)
-                            val preview = CanvasViewportCuller.computeHoverSnapPreview(
-                                rawWorldMm = world,
-                                tool = latestTool,
-                                project = proj,
-                                snapToleranceMm = snapTolMm
+                            isTwoFingerGesture = true
+                            val centroid = Offset(
+                                x = pressedChanges.sumOf { it.position.x.toDouble() }.toFloat() / pressedChanges.size,
+                                y = pressedChanges.sumOf { it.position.y.toDouble() }.toFloat() / pressedChanges.size
                             )
-                            val isMagnet = preview.kind == SnapPreviewKind.ENDPOINT ||
-                                preview.kind == SnapPreviewKind.WALL ||
-                                preview.kind == SnapPreviewKind.FURNITURE
-                            if (isMagnet && lastMagnetSnapPoint != preview.snappedMm) {
-                                lastMagnetSnapPoint = preview.snappedMm
-                                latestOnHoverSnapMagnet()
-                            } else if (!isMagnet) {
-                                lastMagnetSnapPoint = null
-                            }
-                            hoverState = HoverCursorState(
-                                worldMm = world,
-                                snappedMm = preview.snappedMm,
-                                screenPx = hoverChange.position,
-                                snapKind = preview.kind,
-                                isEndpointMagnet = preview.kind == SnapPreviewKind.ENDPOINT,
-                                isEraserHover = hoverChange.type == PointerType.Eraser || latestTool == EditorTool.ERASER
-                            )
-                            continue
-                        }
+                            val p0 = pressedChanges[0].position
+                            val p1 = pressedChanges[1].position
+                            val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(10f)
 
-                        // 2. Pointer Classification & Palm Rejection
-                        val stylusChanges = event.changes.filter {
-                            it.type == PointerType.Stylus || it.type == PointerType.Eraser
-                        }
-                        val mouseChanges = event.changes.filter { it.type == PointerType.Mouse }
-                        val touchChanges = event.changes.filter { it.type == PointerType.Touch }
-
-                        if (stylusChanges.any { it.pressed || it.previousPressed }) {
-                            lastStylusEventTimeMs = nowMs
-                            if (!isStylusDownOrHovering) {
-                                isStylusDownOrHovering = true
-                                onStylusActivity(true)
-                            }
-                        }
-
-                        // 2b. S Pen Pan mode (either toggled via barrel button OR while holding barrel button down)
-                        val activeStylus = stylusChanges.firstOrNull()
-                        val holdBarrelToPan = barrelPressed && latestBarrelAction == SPenBarrelAction.TOGGLE_PAN_DRAW
-                        if (activeStylus != null && (latestStylusPanMode || holdBarrelToPan) && !isDrawingActive) {
-                            if (activeStylus.pressed) {
-                                if (!stylusPanActive) {
-                                    stylusPanActive = true
-                                    stylusPanLastPx = activeStylus.position
-                                } else {
-                                    val prevPx = stylusPanLastPx
-                                    if (prevPx != null) {
-                                        val delta = activeStylus.position - prevPx
-                                        if (delta != Offset.Zero) {
-                                            if (holdBarrelToPan) barrelUsedForPan = true
-                                            onCameraChange(
-                                                cam.panAndZoom(
-                                                    panDeltaPx = delta,
-                                                    zoomFactor = 1f,
-                                                    focalScreenPx = activeStylus.position,
-                                                    canvasWidthPx = w,
-                                                    canvasHeightPx = h
-                                                )
-                                            )
-                                        }
-                                    }
-                                    stylusPanLastPx = activeStylus.position
-                                }
-                                activeStylus.consume()
-                                continue
-                            } else if (stylusPanActive) {
-                                stylusPanActive = false
-                                stylusPanLastPx = null
-                                activeStylus.consume()
-                                continue
-                            }
-                        }
-
-                        val palmRejected = isStylusDownOrHovering ||
-                            (isDrawingActive && stylusChanges.isNotEmpty()) ||
-                            (nowMs - lastStylusEventTimeMs) < PALM_REJECTION_COOLDOWN_MS
-
-                        val activeTouchCount = touchChanges.count { it.pressed }
-                        val allowSingleTouchTap = !latestSPenOnly || latestTool == EditorTool.CALIBRATE
-                        val primaryDrawChange = when {
-                            stylusChanges.isNotEmpty() -> stylusChanges.first()
-                            mouseChanges.isNotEmpty() -> mouseChanges.first()
-                            allowSingleTouchTap && !palmRejected && touchChanges.size == 1 &&
-                                (activeTouchCount <= 1) && prevSpan == null -> touchChanges.first()
-                            else -> null
-                        }
-
-                        // 3. Finger Pan & Pinch-Zoom
-                        val shouldPanZoomWithTouch = touchChanges.isNotEmpty() && !palmRejected && !isDrawingActive &&
-                            ((latestSPenOnly && latestTool != EditorTool.CALIBRATE) || activeTouchCount >= 2 || prevSpan != null)
-
-                        if (shouldPanZoomWithTouch) {
-                            val pressedTouches = touchChanges.filter { it.pressed }
-                            if (pressedTouches.isNotEmpty()) {
-                                val centroid = Offset(
-                                    x = pressedTouches.sumOf { it.position.x.toDouble() }.toFloat() / pressedTouches.size,
-                                    y = pressedTouches.sumOf { it.position.y.toDouble() }.toFloat() / pressedTouches.size
-                                )
-                                val span = if (pressedTouches.size >= 2) {
-                                    val p0 = pressedTouches[0].position
-                                    val p1 = pressedTouches[1].position
-                                    hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(10f)
-                                } else null
-
-                                val prevC = prevCentroid
-                                val prevS = prevSpan
-                                if (prevC != null) {
-                                    val panDelta = centroid - prevC
-                                    val zoomFactor = if (span != null && prevS != null && prevS > 10f) {
-                                        (span / prevS).coerceIn(0.75f, 1.35f)
-                                    } else 1f
-                                    if (panDelta != Offset.Zero || zoomFactor != 1f) {
-                                        onCameraChange(
-                                            cam.panAndZoom(
-                                                panDeltaPx = panDelta,
-                                                zoomFactor = zoomFactor,
-                                                focalScreenPx = centroid,
-                                                canvasWidthPx = w,
-                                                canvasHeightPx = h
-                                            )
+                            val prevC = prevCentroid
+                            val prevS = prevSpan
+                            if (prevC != null) {
+                                val panDelta = centroid - prevC
+                                val zoomFactor = if (prevS != null && prevS > 10f) {
+                                    (span / prevS).coerceIn(0.75f, 1.35f)
+                                } else 1f
+                                if (panDelta != Offset.Zero || zoomFactor != 1f) {
+                                    latestOnCameraChange(
+                                        cam.panAndZoom(
+                                            panDeltaPx = panDelta,
+                                            zoomFactor = zoomFactor,
+                                            focalScreenPx = centroid,
+                                            canvasWidthPx = w,
+                                            canvasHeightPx = h
                                         )
-                                    }
+                                    )
                                 }
-                                prevCentroid = centroid
-                                prevSpan = span
-                                pressedTouches.forEach { it.consume() }
-                            } else {
-                                prevCentroid = null
-                                prevSpan = null
                             }
+                            prevCentroid = centroid
+                            prevSpan = span
+                            event.changes.forEach { it.consume() }
                             continue
-                        } else if (touchChanges.none { it.pressed }) {
+                        }
+
+                        // Finish two-finger gesture cleanly until all pointers lift so lifting 1 of 2 fingers never draws
+                        if (isTwoFingerGesture) {
                             prevCentroid = null
                             prevSpan = null
+                            if (pressedChanges.isEmpty()) {
+                                isTwoFingerGesture = false
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
                         }
 
-                        if (palmRejected && touchChanges.isNotEmpty()) {
-                            touchChanges.forEach { it.consume() }
-                        }
+                        // 2. Unified single-pointer handling (Finger == S Pen == Mouse)
+                        val drawCh = pressedChanges.firstOrNull()
+                            ?: event.changes.firstOrNull { it.id.value == drawingPointerId }
+                            ?: continue
 
-                        // 4. Active Tool Pointer Handling
-                        val drawCh = primaryDrawChange ?: continue
                         val worldMm = cam.screenToWorld(drawCh.position, w, h)
                         val pressure = drawCh.pressure.takeIf { it > 0f }?.coerceIn(0.1f, 1f) ?: 0.5f
                         val snapTolMm = cam.pxToMm(snapTolerancePx)
@@ -522,241 +441,360 @@ fun FloorPlanCanvas(
                         if (drawCh.pressed && !drawCh.previousPressed && !isDrawingActive) {
                             isDrawingActive = true
                             drawingPointerId = drawCh.id.value
-                            effectiveToolForStroke = if (drawCh.type == PointerType.Eraser) {
-                                EditorTool.ERASER
-                            } else {
-                                latestTool
-                            }
+                            effectiveToolForStroke = latestTool
                             dragStartScreenPx = drawCh.position
                             dragStartWorldMm = worldMm
-                            dragMovedBeyondSlop = false
                             lastDragWorldMm = worldMm
-                            hoverState = null
+                            dragMovedBeyondSlop = false
+                            canCycleOnTapUp = false
+                            longPressTriggered = false
+                            isPendingMoveDrag = false
+                            selectDragMode = SelectDragMode.NONE
+                            dragTargetId = null
 
-                            when (effectiveToolForStroke) {
-                                EditorTool.WALL, EditorTool.FREEHAND -> {
-                                    activeStrokeTool = effectiveToolForStroke
-                                    activeStroke = listOf(StrokePointMm(worldMm.x, worldMm.y, pressure))
-                                    liveWallPreview = null
-                                }
-                                EditorTool.ERASER -> onEraseAt(worldMm, hitTolMm)
-                                EditorTool.SELECT -> {
-                                    selectDragMode = SelectDragMode.NONE
-                                    val singleSel = latestSelected.singleOrNull()
-                                    // Check interactive handles on single selected Wall, Furniture, or Dimension first
-                                    when (singleSel) {
-                                        is SelectionTarget.FurnitureTarget -> {
-                                            val item = proj.furniture.firstOrNull { it.id == singleSel.furnitureId && !it.isLocked }
-                                            if (item != null) {
-                                                val resizePx = cam.worldToScreen(ObjectSnapEngine.furnitureResizeHandleMm(item), w, h)
-                                                val rotPx = cam.worldToScreen(
-                                                    ObjectSnapEngine.furnitureRotateHandleMm(item, cam.pxToMm(rotateStemPx)),
-                                                    w,
-                                                    h
-                                                )
-                                                when {
-                                                    hypot(drawCh.position.x - resizePx.x, drawCh.position.y - resizePx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = item.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.FURNITURE_RESIZE
-                                                    }
-                                                    hypot(drawCh.position.x - rotPx.x, drawCh.position.y - rotPx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = item.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.FURNITURE_ROTATE
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        is SelectionTarget.WallTarget -> {
-                                            val selWall = proj.walls.firstOrNull { it.id == singleSel.wallId && !it.isLocked }
-                                            if (selWall != null) {
-                                                val sPx = cam.worldToScreen(selWall.startMm, w, h)
-                                                val ePx = cam.worldToScreen(selWall.endMm, w, h)
-                                                when {
-                                                    hypot(drawCh.position.x - sPx.x, drawCh.position.y - sPx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = selWall.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.WALL_START
-                                                    }
-                                                    hypot(drawCh.position.x - ePx.x, drawCh.position.y - ePx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = selWall.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.WALL_END
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        is SelectionTarget.DimensionTarget -> {
-                                            val selDim = proj.dimensions.firstOrNull { it.id == singleSel.dimensionId && !it.isLocked }
-                                            if (selDim != null) {
-                                                val sPx = cam.worldToScreen(selDim.startMm, w, h)
-                                                val ePx = cam.worldToScreen(selDim.endMm, w, h)
-                                                when {
-                                                    hypot(drawCh.position.x - sPx.x, drawCh.position.y - sPx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = selDim.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.DIMENSION_START
-                                                    }
-                                                    hypot(drawCh.position.x - ePx.x, drawCh.position.y - ePx.y) <= handleHitRadiusPx -> {
-                                                        dragTargetId = selDim.id
-                                                        onBeginDrag()
-                                                        selectDragMode = SelectDragMode.DIMENSION_END
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        else -> Unit
+                            val pendingMove = latestPendingMove
+                            if (pendingMove != null && !latestReadOnly) {
+                                isPendingMoveDrag = true
+                                when (pendingMove) {
+                                    is SelectionTarget.WallTarget -> {
+                                        selectDragMode = SelectDragMode.WALL_BODY
+                                        dragTargetId = pendingMove.wallId
+                                        latestOnBeginDrag()
                                     }
+                                    is SelectionTarget.OpeningTarget -> {
+                                        selectDragMode = SelectDragMode.OPENING_SLIDE
+                                        dragTargetId = pendingMove.openingId
+                                        latestOnBeginDrag()
+                                    }
+                                    else -> {
+                                        isPendingMoveDrag = false
+                                    }
+                                }
+                            } else {
+                                // Start 500ms long-press timer for walls, doors, and windows in ANY tool
+                                val lpCandidate = if (!latestReadOnly) {
+                                    ObjectSnapEngine.hitTestWallOrOpening(proj, worldMm, hitTolMm)
+                                } else null
+                                if (lpCandidate != null) {
+                                    val ptrId = drawCh.id.value
+                                    val anchorPx = drawCh.position
+                                    longPressJob?.cancel()
+                                    longPressJob = canvasScope.launch {
+                                        delay(LONG_PRESS_DURATION_MS)
+                                        if (isDrawingActive && drawingPointerId == ptrId && !dragMovedBeyondSlop && !isTwoFingerGesture) {
+                                            longPressTriggered = true
+                                            activeStroke = emptyList()
+                                            activeStrokeTool = null
+                                            liveWallPreview = null
+                                            marqueeRectMm = null
+                                            if (selectDragMode != SelectDragMode.NONE) {
+                                                latestOnCancelDrag()
+                                                selectDragMode = SelectDragMode.NONE
+                                                dragTargetId = null
+                                            }
+                                            canCycleOnTapUp = false
+                                            latestOnLongPressObject(lpCandidate, anchorPx)
+                                        }
+                                    }
+                                }
 
-                                    if (selectDragMode == SelectDragMode.NONE) {
-                                        val hit = onSelectAt(worldMm, hitTolMm)
-                                        if (hit == null && latestMultiSelect) {
-                                            selectDragMode = SelectDragMode.MARQUEE
-                                            marqueeRectMm = RectMm(worldMm.x, worldMm.y, worldMm.x, worldMm.y)
-                                        } else if (hit != null && latestSelected.size > 1 && hit in latestSelected && !latestMultiSelect) {
-                                            selectDragMode = SelectDragMode.GROUP_MOVE
-                                            onBeginDrag()
-                                        } else if (!latestMultiSelect) {
-                                            when (hit) {
-                                                is SelectionTarget.OpeningTarget -> {
-                                                    selectDragMode = SelectDragMode.OPENING_SLIDE
-                                                    dragTargetId = hit.openingId
-                                                    onBeginDrag()
-                                                }
+                                when (effectiveToolForStroke) {
+                                    // Defer visual stroke creation and erasure until movement beyond tapSlopPx
+                                    // so holding stationary for 500ms never draws or erases anything.
+                                    EditorTool.WALL, EditorTool.FREEHAND, EditorTool.ERASER -> Unit
+                                    EditorTool.SELECT -> {
+                                        val singleSel = latestSelected.singleOrNull()
+                                        val hits = if (!latestReadOnly) {
+                                            ObjectSnapEngine.hitTestAllOrdered(proj, worldMm, hitTolMm)
+                                        } else emptyList()
+                                        if (!latestReadOnly) {
+                                            when (singleSel) {
                                                 is SelectionTarget.FurnitureTarget -> {
-                                                    val f = proj.furniture.firstOrNull { it.id == hit.furnitureId }
-                                                    if (f != null) {
-                                                        furnitureGrabOffsetMm = f.centerMm - worldMm
-                                                        selectDragMode = SelectDragMode.FURNITURE_MOVE
-                                                        dragTargetId = hit.furnitureId
-                                                        onBeginDrag()
+                                                    val item = proj.furniture.firstOrNull { it.id == singleSel.furnitureId && !it.isLocked }
+                                                    if (item != null) {
+                                                        val resizePx = cam.worldToScreen(ObjectSnapEngine.furnitureResizeHandleMm(item), w, h)
+                                                        val rotPx = cam.worldToScreen(
+                                                            ObjectSnapEngine.furnitureRotateHandleMm(item, cam.pxToMm(rotateStemPx)),
+                                                            w,
+                                                            h
+                                                        )
+                                                        when {
+                                                            hypot(drawCh.position.x - resizePx.x, drawCh.position.y - resizePx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = item.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.FURNITURE_RESIZE
+                                                            }
+                                                            hypot(drawCh.position.x - rotPx.x, drawCh.position.y - rotPx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = item.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.FURNITURE_ROTATE
+                                                            }
+                                                        }
                                                     }
                                                 }
                                                 is SelectionTarget.WallTarget -> {
-                                                    selectDragMode = SelectDragMode.WALL_BODY
-                                                    dragTargetId = hit.wallId
-                                                    onBeginDrag()
+                                                    val selWall = proj.walls.firstOrNull { it.id == singleSel.wallId && !it.isLocked }
+                                                    if (selWall != null) {
+                                                        val sPx = cam.worldToScreen(selWall.startMm, w, h)
+                                                        val ePx = cam.worldToScreen(selWall.endMm, w, h)
+                                                        when {
+                                                            hypot(drawCh.position.x - sPx.x, drawCh.position.y - sPx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = selWall.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.WALL_START
+                                                            }
+                                                            hypot(drawCh.position.x - ePx.x, drawCh.position.y - ePx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = selWall.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.WALL_END
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                is SelectionTarget.LabelTarget -> {
-                                                    selectDragMode = SelectDragMode.LABEL
-                                                    dragTargetId = hit.labelId
-                                                    onBeginDrag()
+                                                is SelectionTarget.DimensionTarget -> {
+                                                    val selDim = proj.dimensions.firstOrNull { it.id == singleSel.dimensionId && !it.isLocked }
+                                                    if (selDim != null) {
+                                                        val sPx = cam.worldToScreen(selDim.startMm, w, h)
+                                                        val ePx = cam.worldToScreen(selDim.endMm, w, h)
+                                                        when {
+                                                            hypot(drawCh.position.x - sPx.x, drawCh.position.y - sPx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = selDim.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.DIMENSION_START
+                                                            }
+                                                            hypot(drawCh.position.x - ePx.x, drawCh.position.y - ePx.y) <= handleHitRadiusPx -> {
+                                                                dragTargetId = selDim.id
+                                                                latestOnBeginDrag()
+                                                                selectDragMode = SelectDragMode.DIMENSION_END
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                else -> {
-                                                    selectDragMode = SelectDragMode.NONE
-                                                    dragTargetId = null
+                                                else -> Unit
+                                            }
+                                            // If the pointer landed on a handle but the user taps without moving,
+                                            // still allow cycling to the next overlapping object at this spot.
+                                            if (selectDragMode != SelectDragMode.NONE &&
+                                                !latestMultiSelect &&
+                                                singleSel != null &&
+                                                singleSel in hits &&
+                                                hits.size > 1
+                                            ) {
+                                                canCycleOnTapUp = true
+                                            }
+                                        }
+
+                                        if (selectDragMode == SelectDragMode.NONE) {
+                                            if (latestReadOnly) {
+                                                latestOnSelectAt(worldMm, hitTolMm)
+                                            } else {
+                                                if (hits.isEmpty()) {
+                                                    latestOnSelectAt(worldMm, hitTolMm)
+                                                    if (latestMultiSelect) {
+                                                        selectDragMode = SelectDragMode.MARQUEE
+                                                        marqueeRectMm = RectMm(worldMm.x, worldMm.y, worldMm.x, worldMm.y)
+                                                    }
+                                                } else if (!latestMultiSelect && latestSelected.size == 1 && latestSelected.first() in hits) {
+                                                    // Keep current selected object draggable; cycle to next overlapping object on clean tap-up
+                                                    val current = latestSelected.first()
+                                                    canCycleOnTapUp = hits.size > 1
+                                                    prepareDragForTarget(current, proj, worldMm)
+                                                } else {
+                                                    val hit = latestOnSelectAt(worldMm, hitTolMm)
+                                                    if (hit != null && latestSelected.size > 1 && hit in latestSelected && !latestMultiSelect) {
+                                                        selectDragMode = SelectDragMode.GROUP_MOVE
+                                                        latestOnBeginDrag()
+                                                    } else if (!latestMultiSelect && hit != null) {
+                                                        prepareDragForTarget(hit, proj, worldMm)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                    EditorTool.DOOR, EditorTool.WINDOW, EditorTool.ROOM,
+                                    EditorTool.DIMENSION, EditorTool.LABEL, EditorTool.CALIBRATE -> Unit
                                 }
-                                EditorTool.DOOR, EditorTool.WINDOW, EditorTool.ROOM,
-                                EditorTool.DIMENSION, EditorTool.LABEL, EditorTool.CALIBRATE -> Unit
                             }
                             drawCh.consume()
                         } else if (isDrawingActive && drawCh.id.value == drawingPointerId && drawCh.pressed) {
-                            if (hypot(drawCh.position.x - dragStartScreenPx.x, drawCh.position.y - dragStartScreenPx.y) > tapSlopPx) {
-                                dragMovedBeyondSlop = true
+                            if (longPressTriggered) {
+                                drawCh.consume()
+                                continue
                             }
-                            when (effectiveToolForStroke) {
-                                EditorTool.WALL -> {
-                                    val last = activeStroke.lastOrNull()
-                                    if (last == null || hypot(worldMm.x - last.x, worldMm.y - last.y) >= cam.pxToMm(3f)) {
-                                        val nextList = activeStroke + StrokePointMm(worldMm.x, worldMm.y, pressure)
-                                        activeStroke = nextList
-                                        liveWallPreview = GeometryEngine.computeSnappedWall(
-                                            rawPoints = nextList,
-                                            existingWalls = proj.walls,
-                                            settings = proj.settings,
-                                            endpointSnapToleranceMm = snapTolMm
-                                        )
+
+                            if (!dragMovedBeyondSlop &&
+                                hypot(drawCh.position.x - dragStartScreenPx.x, drawCh.position.y - dragStartScreenPx.y) > tapSlopPx
+                            ) {
+                                dragMovedBeyondSlop = true
+                                longPressJob?.cancel()
+                                longPressJob = null
+
+                                if (!isPendingMoveDrag) {
+                                    val startPt = dragStartWorldMm ?: worldMm
+                                    when (effectiveToolForStroke) {
+                                        EditorTool.WALL, EditorTool.FREEHAND -> {
+                                            activeStrokeTool = effectiveToolForStroke
+                                            activeStroke = listOf(
+                                                StrokePointMm(startPt.x, startPt.y, pressure),
+                                                StrokePointMm(worldMm.x, worldMm.y, pressure)
+                                            )
+                                            if (effectiveToolForStroke == EditorTool.WALL) {
+                                                liveWallPreview = GeometryEngine.computeSnappedWall(
+                                                    rawPoints = activeStroke,
+                                                    existingWalls = proj.walls,
+                                                    settings = proj.settings,
+                                                    endpointSnapToleranceMm = snapTolMm
+                                                )
+                                            }
+                                        }
+                                        EditorTool.ERASER -> latestOnEraseAt(worldMm, hitTolMm)
+                                        else -> Unit
                                     }
                                 }
-                                EditorTool.FREEHAND -> {
-                                    val last = activeStroke.lastOrNull()
-                                    if (last == null || hypot(worldMm.x - last.x, worldMm.y - last.y) >= cam.pxToMm(2.5f)) {
-                                        activeStroke = activeStroke + StrokePointMm(worldMm.x, worldMm.y, pressure)
+                            }
+
+                            if (isPendingMoveDrag) {
+                                val prevWorld = lastDragWorldMm
+                                val targetId = dragTargetId
+                                if (prevWorld != null && targetId != null) {
+                                    when (selectDragMode) {
+                                        SelectDragMode.WALL_BODY -> latestOnDragWallBody(targetId, worldMm - prevWorld, snapTolMm)
+                                        SelectDragMode.OPENING_SLIDE -> latestOnSlideOpening(targetId, worldMm, maxOf(240.0, hitTolMm))
+                                        else -> Unit
                                     }
                                 }
-                                EditorTool.ERASER -> onEraseAt(worldMm, hitTolMm)
-                                EditorTool.SELECT -> {
-                                    val prevWorld = lastDragWorldMm
-                                    val marqueeStart = dragStartWorldMm
-                                    if (selectDragMode == SelectDragMode.MARQUEE && marqueeStart != null) {
-                                        marqueeRectMm = RectMm(
-                                            min(marqueeStart.x, worldMm.x),
-                                            min(marqueeStart.y, worldMm.y),
-                                            max(marqueeStart.x, worldMm.x),
-                                            max(marqueeStart.y, worldMm.y)
-                                        )
-                                    } else if (prevWorld != null && dragMovedBeyondSlop) {
-                                        val targetId = dragTargetId
-                                        when (selectDragMode) {
-                                            SelectDragMode.WALL_START -> if (targetId != null) onDragWallEndpoint(targetId, true, worldMm, snapTolMm)
-                                            SelectDragMode.WALL_END -> if (targetId != null) onDragWallEndpoint(targetId, false, worldMm, snapTolMm)
-                                            SelectDragMode.DIMENSION_START -> if (targetId != null) onDragDimensionEndpoint(targetId, true, worldMm, snapTolMm)
-                                            SelectDragMode.DIMENSION_END -> if (targetId != null) onDragDimensionEndpoint(targetId, false, worldMm, snapTolMm)
-                                            SelectDragMode.WALL_BODY -> if (targetId != null) onDragWallBody(targetId, worldMm - prevWorld, snapTolMm)
-                                            SelectDragMode.OPENING_SLIDE -> if (targetId != null) onSlideOpening(targetId, worldMm)
-                                            SelectDragMode.FURNITURE_MOVE -> if (targetId != null) onDragFurnitureTo(targetId, worldMm + furnitureGrabOffsetMm, snapTolMm)
-                                            SelectDragMode.FURNITURE_RESIZE -> if (targetId != null) onResizeFurniture(targetId, worldMm)
-                                            SelectDragMode.FURNITURE_ROTATE -> if (targetId != null) onRotateFurniture(targetId, worldMm)
-                                            SelectDragMode.LABEL -> if (targetId != null) onDragLabel(targetId, worldMm)
-                                            SelectDragMode.GROUP_MOVE -> onDragSelectedGroup(worldMm - prevWorld)
-                                            SelectDragMode.MARQUEE, SelectDragMode.NONE -> Unit
+                                lastDragWorldMm = worldMm
+                            } else {
+                                when (effectiveToolForStroke) {
+                                    EditorTool.WALL -> {
+                                        if (dragMovedBeyondSlop) {
+                                            val last = activeStroke.lastOrNull()
+                                            if (last == null || hypot(worldMm.x - last.x, worldMm.y - last.y) >= cam.pxToMm(3f)) {
+                                                val nextList = activeStroke + StrokePointMm(worldMm.x, worldMm.y, pressure)
+                                                activeStroke = nextList
+                                                liveWallPreview = GeometryEngine.computeSnappedWall(
+                                                    rawPoints = nextList,
+                                                    existingWalls = proj.walls,
+                                                    settings = proj.settings,
+                                                    endpointSnapToleranceMm = snapTolMm
+                                                )
+                                            }
                                         }
                                     }
-                                    lastDragWorldMm = worldMm
+                                    EditorTool.FREEHAND -> {
+                                        if (dragMovedBeyondSlop) {
+                                            val last = activeStroke.lastOrNull()
+                                            if (last == null || hypot(worldMm.x - last.x, worldMm.y - last.y) >= cam.pxToMm(2.5f)) {
+                                                activeStroke = activeStroke + StrokePointMm(worldMm.x, worldMm.y, pressure)
+                                            }
+                                        }
+                                    }
+                                    EditorTool.ERASER -> {
+                                        if (dragMovedBeyondSlop) {
+                                            latestOnEraseAt(worldMm, hitTolMm)
+                                        }
+                                    }
+                                    EditorTool.SELECT -> {
+                                        val prevWorld = lastDragWorldMm
+                                        val marqueeStart = dragStartWorldMm
+                                        if (selectDragMode == SelectDragMode.MARQUEE && marqueeStart != null) {
+                                            marqueeRectMm = RectMm(
+                                                min(marqueeStart.x, worldMm.x),
+                                                min(marqueeStart.y, worldMm.y),
+                                                max(marqueeStart.x, worldMm.x),
+                                                max(marqueeStart.y, worldMm.y)
+                                            )
+                                        } else if (prevWorld != null && dragMovedBeyondSlop) {
+                                            val targetId = dragTargetId
+                                            when (selectDragMode) {
+                                                SelectDragMode.WALL_START -> if (targetId != null) latestOnDragWallEndpoint(targetId, true, worldMm, snapTolMm)
+                                                SelectDragMode.WALL_END -> if (targetId != null) latestOnDragWallEndpoint(targetId, false, worldMm, snapTolMm)
+                                                SelectDragMode.DIMENSION_START -> if (targetId != null) latestOnDragDimensionEndpoint(targetId, true, worldMm, snapTolMm)
+                                                SelectDragMode.DIMENSION_END -> if (targetId != null) latestOnDragDimensionEndpoint(targetId, false, worldMm, snapTolMm)
+                                                SelectDragMode.DIMENSION_BODY -> if (targetId != null) latestOnDragDimensionBody(targetId, worldMm - prevWorld)
+                                                SelectDragMode.WALL_BODY -> if (targetId != null) latestOnDragWallBody(targetId, worldMm - prevWorld, snapTolMm)
+                                                SelectDragMode.OPENING_SLIDE -> if (targetId != null) latestOnSlideOpening(targetId, worldMm, maxOf(240.0, hitTolMm))
+                                                SelectDragMode.FURNITURE_MOVE -> if (targetId != null) latestOnDragFurnitureTo(targetId, worldMm + furnitureGrabOffsetMm, snapTolMm)
+                                                SelectDragMode.FURNITURE_RESIZE -> if (targetId != null) latestOnResizeFurniture(targetId, worldMm)
+                                                SelectDragMode.FURNITURE_ROTATE -> if (targetId != null) latestOnRotateFurniture(targetId, worldMm)
+                                                SelectDragMode.LABEL -> if (targetId != null) latestOnDragLabel(targetId, worldMm)
+                                                SelectDragMode.NOTE_BODY -> if (targetId != null) latestOnDragFreehandNote(targetId, worldMm - prevWorld)
+                                                SelectDragMode.ROOM_MOVE -> if (targetId != null) latestOnDragRoom(targetId, worldMm - prevWorld)
+                                                SelectDragMode.GROUP_MOVE -> latestOnDragSelectedGroup(worldMm - prevWorld)
+                                                SelectDragMode.MARQUEE, SelectDragMode.NONE -> Unit
+                                            }
+                                        }
+                                        lastDragWorldMm = worldMm
+                                    }
+                                    EditorTool.DOOR, EditorTool.WINDOW, EditorTool.ROOM,
+                                    EditorTool.DIMENSION, EditorTool.LABEL, EditorTool.CALIBRATE -> Unit
                                 }
-                                EditorTool.DOOR, EditorTool.WINDOW, EditorTool.ROOM,
-                                EditorTool.DIMENSION, EditorTool.LABEL, EditorTool.CALIBRATE -> Unit
                             }
                             drawCh.consume()
                         } else if (isDrawingActive && drawCh.id.value == drawingPointerId && !drawCh.pressed) {
-                            when (effectiveToolForStroke) {
-                                EditorTool.WALL -> {
-                                    val strokeToCommit = activeStroke
-                                    activeStroke = emptyList()
-                                    activeStrokeTool = null
-                                    liveWallPreview = null
-                                    onWallStrokeFinished(strokeToCommit, snapTolMm)
-                                }
-                                EditorTool.FREEHAND -> {
-                                    val strokeToCommit = activeStroke
-                                    activeStroke = emptyList()
-                                    activeStrokeTool = null
-                                    onFreehandStrokeFinished(strokeToCommit)
-                                }
-                                EditorTool.DOOR -> if (!dragMovedBeyondSlop) onDoorTap(worldMm, hitTolMm)
-                                EditorTool.WINDOW -> if (!dragMovedBeyondSlop) onWindowTap(worldMm, hitTolMm)
-                                EditorTool.ROOM -> if (!dragMovedBeyondSlop) onRoomTap(worldMm)
-                                EditorTool.DIMENSION -> if (!dragMovedBeyondSlop) onDimensionTap(worldMm, snapTolMm)
-                                EditorTool.CALIBRATE -> if (!dragMovedBeyondSlop) onCalibrationTap(worldMm, snapTolMm)
-                                EditorTool.LABEL -> if (!dragMovedBeyondSlop) onLabelTap(worldMm)
-                                EditorTool.ERASER -> onEraseGestureEnd()
-                                EditorTool.SELECT -> {
-                                    if (selectDragMode == SelectDragMode.MARQUEE) {
-                                        marqueeRectMm?.let { rect ->
-                                            if (rect.width > 10.0 || rect.height > 10.0) {
-                                                onSelectMarquee(rect)
-                                            }
+                            longPressJob?.cancel()
+                            longPressJob = null
+
+                            if (longPressTriggered) {
+                                longPressTriggered = false
+                            } else if (isPendingMoveDrag) {
+                                latestOnCompletePendingMove()
+                                isPendingMoveDrag = false
+                                selectDragMode = SelectDragMode.NONE
+                                dragTargetId = null
+                            } else {
+                                when (effectiveToolForStroke) {
+                                    EditorTool.WALL -> {
+                                        val strokeToCommit = activeStroke
+                                        activeStroke = emptyList()
+                                        activeStrokeTool = null
+                                        liveWallPreview = null
+                                        if (strokeToCommit.size >= 2) {
+                                            latestOnWallStrokeFinished(strokeToCommit, snapTolMm)
                                         }
-                                        marqueeRectMm = null
-                                    } else {
-                                        onEndDrag()
                                     }
-                                    selectDragMode = SelectDragMode.NONE
-                                    dragTargetId = null
+                                    EditorTool.FREEHAND -> {
+                                        val strokeToCommit = activeStroke
+                                        activeStroke = emptyList()
+                                        activeStrokeTool = null
+                                        if (strokeToCommit.size >= 2) {
+                                            latestOnFreehandStrokeFinished(strokeToCommit)
+                                        }
+                                    }
+                                    EditorTool.DOOR -> if (!dragMovedBeyondSlop) latestOnDoorTap(worldMm, hitTolMm)
+                                    EditorTool.WINDOW -> if (!dragMovedBeyondSlop) latestOnWindowTap(worldMm, hitTolMm)
+                                    EditorTool.ROOM -> if (!dragMovedBeyondSlop) latestOnRoomTap(worldMm)
+                                    EditorTool.DIMENSION -> if (!dragMovedBeyondSlop) latestOnDimensionTap(worldMm, snapTolMm)
+                                    EditorTool.CALIBRATE -> if (!dragMovedBeyondSlop) latestOnCalibrationTap(worldMm, snapTolMm)
+                                    EditorTool.LABEL -> if (!dragMovedBeyondSlop) latestOnLabelTap(worldMm)
+                                    EditorTool.ERASER -> {
+                                        if (!dragMovedBeyondSlop) {
+                                            latestOnEraseAt(worldMm, hitTolMm)
+                                        }
+                                        latestOnEraseGestureEnd()
+                                    }
+                                    EditorTool.SELECT -> {
+                                        if (selectDragMode == SelectDragMode.MARQUEE) {
+                                            marqueeRectMm?.let { rect ->
+                                                if (rect.width > 10.0 || rect.height > 10.0) {
+                                                    latestOnSelectMarquee(rect)
+                                                }
+                                            }
+                                            marqueeRectMm = null
+                                        } else if (!dragMovedBeyondSlop && canCycleOnTapUp) {
+                                            latestOnCancelDrag()
+                                            latestOnCycleSelectionAt(worldMm, hitTolMm)
+                                        } else {
+                                            latestOnEndDrag()
+                                        }
+                                        selectDragMode = SelectDragMode.NONE
+                                        dragTargetId = null
+                                    }
                                 }
                             }
                             isDrawingActive = false
                             drawingPointerId = null
-                            if (drawCh.type == PointerType.Stylus || drawCh.type == PointerType.Eraser) {
-                                lastStylusEventTimeMs = SystemClock.uptimeMillis()
-                                isStylusDownOrHovering = false
-                                onStylusActivity(false)
-                            }
+                            canCycleOnTapUp = false
                             drawCh.consume()
                         }
                     }
@@ -816,7 +854,8 @@ fun FloorPlanCanvas(
             visibleWorldRect = visibleWorldRect,
             camera = camera,
             selectedTargets = selectedTargets,
-            canvasColors = canvasColors
+            canvasColors = canvasColors,
+            densityPx = densityPx
         )
 
         // 5. Walls (viewport-culled + LOD label skipping)
@@ -852,7 +891,7 @@ fun FloorPlanCanvas(
         }
 
         // 8. Alignment Snapping Guide Lines
-        drawAlignmentGuides(activeGuides, camera, densityPx)
+        drawAlignmentGuides(activeGuides, camera, canvasColors, densityPx)
 
         // 9. Dimension Measurement Lines (viewport-culled)
         drawDimensions(
@@ -870,10 +909,10 @@ fun FloorPlanCanvas(
 
         // 10. In-progress Dimension & Calibration Previews
         dimensionAnchorMm?.let { anchor ->
-            drawTwoPointPreview(anchor, hoverState?.snappedMm, camera, project.settings, canvasColors.snapPreview, dimensionTextPaint, badgeBgPaint, scratchRectF, densityPx)
+            drawTwoPointPreview(anchor, null, camera, project.settings, canvasColors.snapPreview, dimensionTextPaint, badgeBgPaint, scratchRectF, densityPx)
         }
         val calP1 = pendingCalibrationPrompt?.point1Mm ?: calibrationPoint1Mm
-        val calP2 = pendingCalibrationPrompt?.point2Mm ?: hoverState?.snappedMm
+        val calP2 = pendingCalibrationPrompt?.point2Mm
         if (calP1 != null) {
             drawTwoPointPreview(calP1, calP2, camera, project.settings, canvasColors.rawStroke, dimensionTextPaint, badgeBgPaint, scratchRectF, densityPx)
         }
@@ -899,22 +938,7 @@ fun FloorPlanCanvas(
         // 13. Marquee Multi-Select Rectangle
         drawMarqueeSelection(marqueeRectMm, camera, canvasColors.selectionAccent, densityPx)
 
-        // 14. S Pen / Mouse Hover Cursor & Snap Point Preview
-        hoverState?.let { hover ->
-            drawHoverCursor(
-                hover = hover,
-                tool = activeTool,
-                isStylusPanMode = isStylusPanMode,
-                camera = camera,
-                canvasColors = canvasColors,
-                dimensionTextPaint = dimensionTextPaint,
-                badgeBgPaint = badgeBgPaint,
-                scratchRectF = scratchRectF,
-                densityPx = densityPx
-            )
-        }
-
-        // 15. Dynamic Scale Bar
+        // 14. Dynamic Scale Bar
         drawDynamicScaleBar(
             camera = camera,
             settings = project.settings,
@@ -1009,11 +1033,24 @@ private fun DrawScope.drawRooms(
         drawPath(path = scratchPath, color = Color(room.colorArgb))
 
         if (isSelected) {
+            drawPath(path = scratchPath, color = canvasColors.selectedRoomFill.copy(alpha = 0.72f))
             drawPath(
                 path = scratchPath,
                 color = canvasColors.selectionAccent,
                 style = Stroke(width = 2.5f * densityPx, pathEffect = DASH_SELECTION_EFFECT)
             )
+            // Corner handles on selected room
+            val handleRadius = 5.5f * densityPx
+            room.polygonMm.forEach { pt ->
+                val scr = camera.worldToScreen(pt, w, h)
+                drawCircle(canvasColors.endpointHandleFill, radius = handleRadius, center = scr)
+                drawCircle(
+                    color = canvasColors.selectionAccent,
+                    radius = handleRadius,
+                    center = scr,
+                    style = Stroke(width = 2f * densityPx)
+                )
+            }
         }
 
         val centerPx = camera.worldToScreen(entry.visualCenterMm, w, h)
@@ -1037,7 +1074,8 @@ private fun DrawScope.drawFreehandNotes(
     visibleWorldRect: RectMm,
     camera: ViewportCamera,
     selectedTargets: Set<SelectionTarget>,
-    canvasColors: DraftingCanvasColors
+    canvasColors: DraftingCanvasColors,
+    densityPx: Float
 ) {
     val w = size.width
     val h = size.height
@@ -1055,7 +1093,34 @@ private fun DrawScope.drawFreehandNotes(
             val b = camera.worldToScreen(pts[i].toPointMm(), w, h)
             val avgPressure = ((pts[i - 1].pressure + pts[i].pressure) * 0.5f).coerceIn(0.2f, 1f)
             val strokeWidth = (basePx * (0.45f + avgPressure * 1.1f)).coerceIn(1.8f, 18f)
+            if (isSelected) {
+                drawLine(
+                    color = canvasColors.selectionAccent.copy(alpha = 0.25f),
+                    start = a,
+                    end = b,
+                    strokeWidth = strokeWidth + 8f * densityPx,
+                    cap = StrokeCap.Round
+                )
+            }
             drawLine(color = color, start = a, end = b, strokeWidth = strokeWidth, cap = StrokeCap.Round)
+        }
+
+        if (isSelected) {
+            val tl = camera.worldToScreen(PointMm(entry.boundsMm.minX, entry.boundsMm.minY), w, h)
+            val br = camera.worldToScreen(PointMm(entry.boundsMm.maxX, entry.boundsMm.maxY), w, h)
+            val pad = 8f * densityPx
+            val left = min(tl.x, br.x) - pad
+            val top = min(tl.y, br.y) - pad
+            val right = max(tl.x, br.x) + pad
+            val bottom = max(tl.y, br.y) + pad
+            drawRoundRect(
+                color = canvasColors.selectionAccent,
+                topLeft = Offset(left, top),
+                size = Size(right - left, bottom - top),
+                cornerRadius = CornerRadius(6f * densityPx),
+                style = Stroke(width = 1.6f * densityPx, pathEffect = DASH_SELECTION_EFFECT)
+            )
+            drawSelectionCornerHandles(left, top, right, bottom, canvasColors, densityPx)
         }
     }
 }
@@ -1323,13 +1388,47 @@ private fun DrawScope.drawLabels(
             drawRoundRect(
                 color = canvasColors.selectionAccent,
                 topLeft = Offset(scratchRectF.left, scratchRectF.top),
-                size = androidx.compose.ui.geometry.Size(scratchRectF.width(), scratchRectF.height()),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f * densityPx),
+                size = Size(scratchRectF.width(), scratchRectF.height()),
+                cornerRadius = CornerRadius(8f * densityPx),
                 style = Stroke(width = 2f * densityPx)
+            )
+            drawSelectionCornerHandles(
+                scratchRectF.left,
+                scratchRectF.top,
+                scratchRectF.right,
+                scratchRectF.bottom,
+                canvasColors,
+                densityPx
             )
         }
         labelTextPaint.color = textColor.toArgb()
         drawContext.canvas.nativeCanvas.drawText(label.text, pos.x, pos.y + 1f * densityPx, labelTextPaint)
+    }
+}
+
+private fun DrawScope.drawSelectionCornerHandles(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    canvasColors: DraftingCanvasColors,
+    densityPx: Float
+) {
+    val r = 4.5f * densityPx
+    val corners = arrayOf(
+        Offset(left, top),
+        Offset(right, top),
+        Offset(left, bottom),
+        Offset(right, bottom)
+    )
+    for (pt in corners) {
+        drawCircle(canvasColors.endpointHandleFill, radius = r, center = pt)
+        drawCircle(
+            color = canvasColors.selectionAccent,
+            radius = r,
+            center = pt,
+            style = Stroke(width = 1.8f * densityPx)
+        )
     }
 }
 
@@ -1381,135 +1480,9 @@ private fun DrawScope.drawActiveStroke(
         val badgeText = if (liveWallPreview != null) "$formattedLen · ${liveWallPreview.snappedAngleDeg}°" else "$formattedLen (< 5 cm)"
         drawDimensionPill(
             text = badgeText,
-            centerX = ((sPx.x + ePx.x) * 0.5f).coerceIn(70f * densityPx, w - 70f * densityPx),
-            centerY = (min(sPx.y, ePx.y) - 28f * densityPx).coerceIn(64f * densityPx, h - 120f * densityPx),
+            centerX = ((sPx.x + ePx.x) * 0.5f).safeCoerceIn(70f * densityPx, w - 70f * densityPx),
+            centerY = (min(sPx.y, ePx.y) - 28f * densityPx).safeCoerceIn(64f * densityPx, h - 120f * densityPx),
             bgColor = if (liveWallPreview != null) canvasColors.snapPreview else canvasColors.rawStroke,
-            textColor = Color.White,
-            textPaint = dimensionTextPaint,
-            bgPaint = badgeBgPaint,
-            scratchRectF = scratchRectF,
-            densityPx = densityPx
-        )
-    }
-}
-
-private fun DrawScope.drawHoverCursor(
-    hover: HoverCursorState,
-    tool: EditorTool,
-    isStylusPanMode: Boolean,
-    camera: ViewportCamera,
-    canvasColors: DraftingCanvasColors,
-    dimensionTextPaint: Paint,
-    badgeBgPaint: Paint,
-    scratchRectF: RectF,
-    densityPx: Float
-) {
-    val w = size.width
-    val h = size.height
-    val pos = hover.screenPx
-    val snappedPx = camera.worldToScreen(hover.snappedMm, w, h)
-
-    if (isStylusPanMode) {
-        val arm = 11f * densityPx
-        val panColor = canvasColors.snapPreview
-        drawCircle(panColor.copy(alpha = 0.14f), radius = 16f * densityPx, center = pos)
-        drawCircle(panColor, radius = 16f * densityPx, center = pos, style = Stroke(width = 1.6f * densityPx))
-        drawLine(panColor, Offset(pos.x - arm, pos.y), Offset(pos.x + arm, pos.y), 1.6f * densityPx)
-        drawLine(panColor, Offset(pos.x, pos.y - arm), Offset(pos.x, pos.y + arm), 1.6f * densityPx)
-        drawDimensionPill(
-            text = "Pan",
-            centerX = pos.x,
-            centerY = (pos.y - 24f * densityPx).coerceAtLeast(24f * densityPx),
-            bgColor = panColor,
-            textColor = Color.White,
-            textPaint = dimensionTextPaint,
-            bgPaint = badgeBgPaint,
-            scratchRectF = scratchRectF,
-            densityPx = densityPx
-        )
-        return
-    }
-
-    if (hover.isEraserHover || tool == EditorTool.ERASER) {
-        drawCircle(Color(0xFFEF4444).copy(alpha = 0.16f), radius = 16f * densityPx, center = pos)
-        drawCircle(Color(0xFFEF4444), radius = 16f * densityPx, center = pos, style = Stroke(width = 1.6f * densityPx))
-        return
-    }
-
-    val arm = 10f * densityPx
-    val cursorColor = if (tool == EditorTool.CALIBRATE) canvasColors.rawStroke else canvasColors.hoverCursor
-    drawLine(cursorColor.copy(alpha = 0.65f), Offset(pos.x - arm, pos.y), Offset(pos.x + arm, pos.y), 1.3f * densityPx)
-    drawLine(cursorColor.copy(alpha = 0.65f), Offset(pos.x, pos.y - arm), Offset(pos.x, pos.y + arm), 1.3f * densityPx)
-
-    val supportsSnap = tool in setOf(
-        EditorTool.WALL,
-        EditorTool.SELECT,
-        EditorTool.DIMENSION,
-        EditorTool.CALIBRATE,
-        EditorTool.DOOR,
-        EditorTool.WINDOW
-    )
-    if (!supportsSnap || hover.snapKind == SnapPreviewKind.NONE) return
-
-    val snapAccent = when (hover.snapKind) {
-        SnapPreviewKind.ENDPOINT -> canvasColors.rawStroke
-        SnapPreviewKind.WALL -> Color(0xFF06B6D4)
-        SnapPreviewKind.FURNITURE -> Color(0xFFEC4899)
-        SnapPreviewKind.GRID -> cursorColor
-        SnapPreviewKind.NONE -> cursorColor
-    }
-
-    // Magnetic tether line from pen hover position to snapped point
-    val tetherDist = hypot(snappedPx.x - pos.x, snappedPx.y - pos.y)
-    if (tetherDist > 3f * densityPx && tetherDist < 90f * densityPx) {
-        drawLine(
-            color = snapAccent.copy(alpha = 0.72f),
-            start = pos,
-            end = snappedPx,
-            strokeWidth = 1.3f * densityPx,
-            pathEffect = DASH_HOVER_TETHER_EFFECT
-        )
-    }
-
-    // Distinct architectural snap glyph
-    when (hover.snapKind) {
-        SnapPreviewKind.ENDPOINT -> {
-            val r = 8f * densityPx
-            drawCircle(snapAccent.copy(alpha = 0.22f), radius = r * 1.45f, center = snappedPx)
-            drawLine(snapAccent, Offset(snappedPx.x, snappedPx.y - r), Offset(snappedPx.x + r, snappedPx.y), 2.2f * densityPx)
-            drawLine(snapAccent, Offset(snappedPx.x + r, snappedPx.y), Offset(snappedPx.x, snappedPx.y + r), 2.2f * densityPx)
-            drawLine(snapAccent, Offset(snappedPx.x, snappedPx.y + r), Offset(snappedPx.x - r, snappedPx.y), 2.2f * densityPx)
-            drawLine(snapAccent, Offset(snappedPx.x - r, snappedPx.y), Offset(snappedPx.x, snappedPx.y - r), 2.2f * densityPx)
-        }
-        SnapPreviewKind.WALL -> {
-            val r = 7.5f * densityPx
-            drawCircle(snapAccent.copy(alpha = 0.2f), radius = r * 1.4f, center = snappedPx)
-            drawCircle(snapAccent, radius = r, center = snappedPx, style = Stroke(width = 2.2f * densityPx))
-            drawCircle(snapAccent, radius = 2.5f * densityPx, center = snappedPx)
-        }
-        SnapPreviewKind.FURNITURE -> {
-            val half = 6.5f * densityPx
-            drawRect(
-                color = snapAccent,
-                topLeft = Offset(snappedPx.x - half, snappedPx.y - half),
-                size = androidx.compose.ui.geometry.Size(half * 2f, half * 2f),
-                style = Stroke(width = 2f * densityPx)
-            )
-        }
-        SnapPreviewKind.GRID -> {
-            drawCircle(snapAccent.copy(alpha = 0.16f), radius = 7f * densityPx, center = snappedPx)
-            drawCircle(snapAccent, radius = 4f * densityPx, center = snappedPx, style = Stroke(width = 1.8f * densityPx))
-        }
-        SnapPreviewKind.NONE -> Unit
-    }
-
-    // Crisp snap-type badge for magnetic snaps (Corner / Wall / Align)
-    if (hover.snapKind != SnapPreviewKind.GRID && hover.snapKind.badge.isNotEmpty()) {
-        drawDimensionPill(
-            text = hover.snapKind.badge,
-            centerX = snappedPx.x.coerceIn(48f * densityPx, w - 48f * densityPx),
-            centerY = (snappedPx.y - 20f * densityPx).coerceIn(28f * densityPx, h - 28f * densityPx),
-            bgColor = snapAccent,
             textColor = Color.White,
             textPaint = dimensionTextPaint,
             bgPaint = badgeBgPaint,
@@ -1536,7 +1509,7 @@ private fun DrawScope.drawDynamicScaleBar(
         ?: candidatesMm.minBy { abs(camera.mmToPx(it) - 90f * densityPx) }
     val barPx = camera.mmToPx(chosenMm)
     val startX = 20f * densityPx
-    val y = (size.height - bottomOffsetDp * densityPx).coerceIn(72f * densityPx, size.height - 24f * densityPx)
+    val y = (size.height - bottomOffsetDp * densityPx).safeCoerceIn(72f * densityPx, size.height - 24f * densityPx)
     val tickH = 5f * densityPx
 
     drawLine(canvasColors.scaleBarColor, Offset(startX, y), Offset(startX + barPx, y), 2f * densityPx)
@@ -1550,6 +1523,10 @@ private fun DrawScope.drawDynamicScaleBar(
         y - 8f * densityPx,
         dimensionTextPaint
     )
+}
+
+private fun Float.safeCoerceIn(minVal: Float, maxVal: Float): Float {
+    return if (minVal <= maxVal) coerceIn(minVal, maxVal) else (minVal + maxVal) * 0.5f
 }
 
 private fun DrawScope.drawDimensionPill(
@@ -1574,6 +1551,7 @@ private fun DrawScope.drawDimensionPill(
     )
     bgPaint.color = bgColor.toArgb()
     drawContext.canvas.nativeCanvas.drawRoundRect(scratchRectF, 6f * densityPx, 6f * densityPx, bgPaint)
-    textPaint.color = textColor.toArgb()
+    val effectiveTextColor = if (bgColor.luminance() > 0.45f) Color(0xFF06201D) else textColor
+    textPaint.color = effectiveTextColor.toArgb()
     drawContext.canvas.nativeCanvas.drawText(text, centerX, centerY + 1f * densityPx, textPaint)
 }

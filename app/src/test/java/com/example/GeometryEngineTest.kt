@@ -25,7 +25,6 @@ import com.example.model.Project
 import com.example.model.ProjectSettings
 import com.example.model.Room
 import com.example.model.SelectionTarget
-import com.example.model.SnapPreviewKind
 import com.example.model.SnapStep
 import com.example.model.StrokePointMm
 import com.example.model.TrashedProject
@@ -643,53 +642,62 @@ class GeometryEngineTest {
     }
 
     @Test
-    fun hoverSnapPreviewPrioritizesCornerWallFurnitureAndGrid() {
+    fun overlapHitTestFollowsExactPriorityOrder() {
         val wall = Wall(id = "w1", startMm = PointMm(0.0, 0.0), endMm = PointMm(4000.0, 0.0))
-        val sofa = FurnitureItem(
+        val door = WallOpening(
+            id = "d1",
+            wallId = "w1",
+            kind = OpeningKind.DOOR,
+            offsetAlongWallMm = 2000.0,
+            widthMm = 900.0
+        )
+        val label = PlanLabel(id = "l1", text = "Entry", positionMm = PointMm(2000.0, 0.0))
+        val dim = DimensionLine(id = "dim1", startMm = PointMm(1000.0, 0.0), endMm = PointMm(3000.0, 0.0))
+        val furn = FurnitureItem(
             id = "f1",
             category = FurnitureCategory.SOFA,
-            centerMm = PointMm(2000.0, 3000.0),
-            widthMm = 2000.0,
-            depthMm = 1000.0
+            centerMm = PointMm(2000.0, 0.0),
+            widthMm = 1200.0,
+            depthMm = 800.0
+        )
+        val note = com.example.model.FreehandNote(
+            id = "n1",
+            pointsMm = listOf(StrokePointMm(1600.0, 0.0), StrokePointMm(2400.0, 0.0))
+        )
+        val room = Room(
+            id = "r1",
+            name = "Hall",
+            polygonMm = listOf(
+                PointMm(0.0, -1000.0),
+                PointMm(4000.0, -1000.0),
+                PointMm(4000.0, 2000.0),
+                PointMm(0.0, 2000.0)
+            )
         )
         val project = Project(
-            name = "SnapPreviewTest",
-            settings = ProjectSettings(snapStep = SnapStep.CM_10),
+            name = "OverlapPriority",
             walls = listOf(wall),
-            furniture = listOf(sofa)
+            openings = listOf(door),
+            labels = listOf(label),
+            dimensions = listOf(dim),
+            furniture = listOf(furn),
+            freehandNotes = listOf(note),
+            rooms = listOf(room)
         )
 
-        // Near wall corner (0,0) -> ENDPOINT
-        val corner = CanvasViewportCuller.computeHoverSnapPreview(
-            rawWorldMm = PointMm(35.0, -25.0),
-            tool = EditorTool.WALL,
-            project = project,
-            snapToleranceMm = 120.0
+        val ordered = ObjectSnapEngine.hitTestAllOrdered(project, PointMm(2000.0, 0.0), toleranceMm = 120.0)
+        assertEquals(
+            listOf(
+                SelectionTarget.OpeningTarget("d1"),
+                SelectionTarget.LabelTarget("l1"),
+                SelectionTarget.DimensionTarget("dim1"),
+                SelectionTarget.FurnitureTarget("f1"),
+                SelectionTarget.WallTarget("w1"),
+                SelectionTarget.NoteTarget("n1"),
+                SelectionTarget.RoomTarget("r1")
+            ),
+            ordered
         )
-        assertEquals(SnapPreviewKind.ENDPOINT, corner.kind)
-        assertEquals(0.0, corner.snappedMm.x, 0.01)
-        assertEquals(0.0, corner.snappedMm.y, 0.01)
-
-        // Hover near wall body with Door tool -> WALL
-        val doorWall = CanvasViewportCuller.computeHoverSnapPreview(
-            rawWorldMm = PointMm(2200.0, 45.0),
-            tool = EditorTool.DOOR,
-            project = project,
-            snapToleranceMm = 120.0
-        )
-        assertEquals(SnapPreviewKind.WALL, doorWall.kind)
-        assertEquals(0.0, doorWall.snappedMm.y, 0.01)
-
-        // Hover in open space -> GRID
-        val grid = CanvasViewportCuller.computeHoverSnapPreview(
-            rawWorldMm = PointMm(542.0, 1278.0),
-            tool = EditorTool.WALL,
-            project = project,
-            snapToleranceMm = 120.0
-        )
-        assertEquals(SnapPreviewKind.GRID, grid.kind)
-        assertEquals(500.0, grid.snappedMm.x, 0.01)
-        assertEquals(1300.0, grid.snappedMm.y, 0.01)
     }
 
     @Test
