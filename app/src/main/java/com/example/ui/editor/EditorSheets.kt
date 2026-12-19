@@ -3,6 +3,7 @@ package com.example.ui.editor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +21,20 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bathtub
 import androidx.compose.material.icons.outlined.Bed
 import androidx.compose.material.icons.outlined.Chair
+import androidx.compose.material.icons.outlined.ChairAlt
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Countertops
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Kitchen
 import androidx.compose.material.icons.outlined.TableRestaurant
 import androidx.compose.material.icons.outlined.Wash
 import androidx.compose.material.icons.outlined.Wc
@@ -51,6 +56,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.geometry.GeometryEngine
 import com.example.model.FurnitureCategory
+import com.example.model.FurnitureLibraryTab
 import com.example.model.Project
 import com.example.model.ProjectSettings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -66,6 +76,8 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun FurnitureLibrarySheet(
     settings: ProjectSettings,
+    selectedTab: FurnitureLibraryTab = FurnitureLibraryTab.BEDROOM,
+    onSelectTab: (FurnitureLibraryTab) -> Unit = {},
     onSelectCategory: (FurnitureCategory) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -86,6 +98,8 @@ fun FurnitureLibrarySheet(
         ) {
             FurnitureLibraryContent(
                 settings = settings,
+                selectedTab = selectedTab,
+                onSelectTab = onSelectTab,
                 isDockedSidePanel = false,
                 onSelectCategory = onSelectCategory,
                 onDismiss = onDismiss
@@ -97,6 +111,8 @@ fun FurnitureLibrarySheet(
 @Composable
 fun FurnitureLibraryContent(
     settings: ProjectSettings,
+    selectedTab: FurnitureLibraryTab = FurnitureLibraryTab.BEDROOM,
+    onSelectTab: (FurnitureLibraryTab) -> Unit = {},
     isDockedSidePanel: Boolean,
     onSelectCategory: (FurnitureCategory) -> Unit,
     onDismiss: () -> Unit,
@@ -135,6 +151,13 @@ fun FurnitureLibraryContent(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        FurnitureCategoryTabRow(
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab
+        )
+
         Spacer(modifier = Modifier.height(12.dp))
 
         val gridModifier = if (isDockedSidePanel) {
@@ -154,7 +177,7 @@ fun FurnitureLibraryContent(
             contentPadding = PaddingValues(bottom = 8.dp),
             modifier = gridModifier
         ) {
-            items(FurnitureCategory.entries, key = { it.name }) { category ->
+            items(selectedTab.items, key = { "${selectedTab.name}_${it.name}" }) { category ->
                 FurnitureLibraryItemCard(
                     category = category,
                     settings = settings,
@@ -163,6 +186,74 @@ fun FurnitureLibraryContent(
             }
         }
     }
+}
+
+@Composable
+private fun FurnitureCategoryTabRow(
+    selectedTab: FurnitureLibraryTab,
+    onSelectTab: (FurnitureLibraryTab) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup()
+            .testTag("furniture_category_tabs"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FurnitureLibraryTab.entries.forEach { tab ->
+            val isSelected = tab == selectedTab
+            val label = stringResource(furnitureTabLabelRes(tab))
+            Surface(
+                onClick = { onSelectTab(tab) },
+                shape = RoundedCornerShape(16.dp),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                border = if (isSelected) {
+                    null
+                } else {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .semantics {
+                        role = Role.Tab
+                        selected = isSelected
+                    }
+                    .testTag("furniture_tab_${tab.name.lowercase()}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun furnitureTabLabelRes(tab: FurnitureLibraryTab): Int = when (tab) {
+    FurnitureLibraryTab.BEDROOM -> R.string.furniture_tab_bedroom
+    FurnitureLibraryTab.LIVING -> R.string.furniture_tab_living
+    FurnitureLibraryTab.KITCHEN -> R.string.furniture_tab_kitchen
+    FurnitureLibraryTab.DINING -> R.string.furniture_tab_dining
+    FurnitureLibraryTab.BATHROOM -> R.string.furniture_tab_bathroom
 }
 
 @Composable
@@ -233,12 +324,24 @@ private fun FurnitureLibraryItemCard(
                     )
                 }
             }
+            val hText = GeometryEngine.formatLength(
+                settings.defaultHeights.heightFor(category),
+                settings.unitSystem,
+                settings.dimensionDecimals
+            )
+            val elevMm = settings.defaultHeights.elevationFor(category)
+            val heightMeta = if (elevMm > 0.5) {
+                "H $hText · Elev ${GeometryEngine.formatLength(elevMm, settings.unitSystem, settings.dimensionDecimals)}"
+            } else {
+                "H $hText"
+            }
             Text(
-                text = "${category.defaultWidthMm.toInt()} × ${category.defaultDepthMm.toInt()} mm",
+                text = heightMeta,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetBrainsMonoFontFamily,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -248,7 +351,9 @@ fun furnitureCategoryIcon(category: FurnitureCategory): ImageVector = when (cate
     FurnitureCategory.BED -> Icons.Outlined.Bed
     FurnitureCategory.SOFA -> Icons.Outlined.Chair
     FurnitureCategory.DINING_TABLE -> Icons.Outlined.TableRestaurant
+    FurnitureCategory.CHAIR -> Icons.Outlined.ChairAlt
     FurnitureCategory.KITCHEN_UNIT -> Icons.Outlined.Countertops
+    FurnitureCategory.WALL_CABINET -> Icons.Outlined.Kitchen
     FurnitureCategory.TOILET -> Icons.Outlined.Wc
     FurnitureCategory.SINK -> Icons.Outlined.Wash
     FurnitureCategory.BATH -> Icons.Outlined.Bathtub

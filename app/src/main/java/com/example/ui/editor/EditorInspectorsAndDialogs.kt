@@ -135,7 +135,8 @@ fun SelectionInspectorCard(
     Card(
         shape = if (isSidePanel) RoundedCornerShape(0.dp) else RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isSidePanel) 1f else 0.98f)
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isSidePanel) 1f else 0.98f),
+            contentColor = MaterialTheme.colorScheme.onSurface
         ),
         border = if (isSidePanel) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isSidePanel) 0.dp else 6.dp),
@@ -642,12 +643,12 @@ private fun FurnitureInspectorContent(
             OutlinedTextField(
                 value = rotationText,
                 onValueChange = { rotationText = it },
-                label = { Text("Angle °") },
+                label = { Text("Angle °", maxLines = 1, softWrap = false) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = planSketchInputColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.width(84.dp)
+                modifier = Modifier.width(108.dp)
             )
             val extColors = LocalPlanSketchColors.current
             val chipColors = SuggestionChipDefaults.suggestionChipColors(
@@ -1238,11 +1239,27 @@ private fun SwatchRow(
 fun RoomCreationDialog(
     pending: PendingRoomPrompt,
     settings: ProjectSettings,
+    initialColorArgb: Long? = null,
+    recentColors: List<Long> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (name: String, colorArgb: Long) -> Unit
 ) {
     var name by remember(pending) { mutableStateOf("") }
-    var colorArgb by remember(pending) { mutableLongStateOf(ArchitecturalPalette.FLOOR_OAK) }
+    var fillOpacity by remember(pending, initialColorArgb) {
+        mutableStateOf(
+            if (initialColorArgb != null) ArchitecturalPalette.DEFAULT_ROOM_FILL_OPACITY
+            else ArchitecturalPalette.opacityOf(ArchitecturalPalette.FLOOR_OAK)
+        )
+    }
+    var colorArgb by remember(pending, initialColorArgb) {
+        mutableLongStateOf(
+            if (initialColorArgb != null) {
+                ArchitecturalPalette.withOpacity(initialColorArgb, ArchitecturalPalette.DEFAULT_ROOM_FILL_OPACITY)
+            } else {
+                ArchitecturalPalette.FLOOR_OAK
+            }
+        )
+    }
 
     val extColors = LocalPlanSketchColors.current
     AlertDialog(
@@ -1304,9 +1321,20 @@ fun RoomCreationDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                FloorColorPickerRow(
-                    selectedColor = colorArgb,
-                    onSelect = { colorArgb = it }
+                FigureColorControlsSection(
+                    selectedColorArgb = colorArgb,
+                    swatches = ArchitecturalPalette.roomSwatches,
+                    recentColors = recentColors,
+                    showOpacitySlider = true,
+                    fillOpacity = fillOpacity,
+                    onSelectColor = { chosen ->
+                        colorArgb = ArchitecturalPalette.withOpacity(chosen, fillOpacity)
+                    },
+                    onFillOpacityChange = { opacity ->
+                        fillOpacity = opacity
+                        colorArgb = ArchitecturalPalette.withOpacity(colorArgb, opacity)
+                    },
+                    testTagPrefix = "room_dialog_color"
                 )
             }
         },
@@ -1334,11 +1362,15 @@ fun RoomCreationDialog(
 
 @Composable
 fun LabelCreationDialog(
+    initialColorArgb: Long? = null,
+    recentColors: List<Long> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (text: String, colorArgb: Long) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
-    var colorArgb by remember { mutableLongStateOf(ArchitecturalPalette.WALL_SLATE) }
+    var colorArgb by remember(initialColorArgb) {
+        mutableLongStateOf(initialColorArgb?.let { ArchitecturalPalette.opaqueOf(it) } ?: ArchitecturalPalette.WALL_SLATE)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1360,10 +1392,12 @@ fun LabelCreationDialog(
                         .fillMaxWidth()
                         .testTag("label_dialog_input")
                 )
-                SwatchRow(
-                    swatches = ArchitecturalPalette.wallSwatches,
-                    selectedColor = colorArgb,
-                    onSelect = { colorArgb = it }
+                FigureColorControlsSection(
+                    selectedColorArgb = colorArgb,
+                    swatches = ArchitecturalPalette.figureSwatches,
+                    recentColors = recentColors,
+                    onSelectColor = { colorArgb = ArchitecturalPalette.opaqueOf(it) },
+                    testTagPrefix = "label_dialog_color"
                 )
             }
         },

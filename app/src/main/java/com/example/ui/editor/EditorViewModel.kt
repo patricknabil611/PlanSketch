@@ -6,8 +6,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppPreferencesRepository
 import com.example.data.ProjectRepository
-import com.example.data.sync.ObjectConflictMerger
 import com.example.geometry.GeometryEngine
+import com.example.geometry.HeightValidationEngine
 import com.example.geometry.ObjectSnapEngine
 import com.example.geometry.RoomDimensionAxis
 import com.example.geometry.RoomResizeEngine
@@ -15,6 +15,7 @@ import com.example.geometry.RoomResizeResult
 import com.example.geometry.RectMm
 import com.example.model.AlignOption
 import com.example.model.ArchitecturalPalette
+import com.example.model.BoardBackgroundPreset
 import com.example.model.CollaboratorRole
 import com.example.model.DimensionLine
 import com.example.model.DistributeOption
@@ -23,6 +24,7 @@ import com.example.model.SyncIndicatorState
 import com.example.model.FreehandNote
 import com.example.model.FurnitureCategory
 import com.example.model.FurnitureItem
+import com.example.model.FurnitureLibraryTab
 import com.example.model.HandednessMode
 import com.example.model.OpeningKind
 import com.example.model.PlanLabel
@@ -37,8 +39,11 @@ import com.example.model.StrokePointMm
 import com.example.model.ThemeMode
 import com.example.model.Wall
 import com.example.model.WallOpening
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,8 +53,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 private data class ClipboardPayload(
@@ -93,12 +101,15 @@ class EditorViewModel(
     private var pasteCascadeCount = 0
     private var lastTapCyclePointMm: PointMm? = null
     private var lastTapCycleHits: List<SelectionTarget> = emptyList()
-    private var saveGeneration = 0L
+    private val saveGeneration = AtomicLong(0L)
+    @Volatile
+    private var hasUnsavedChanges = false
+    private val persistMutex = Mutex()
+    private val emergencySaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
         viewModelScope.launch {
             val loaded = projectRepository.getProject(projectId)
-            val hintsDismissed = prefsRepository.hintsDismissed.first()
             val user = projectRepository.activeUser.value
             val role = if (loaded != null && user != null) {
                 loaded.roleFor(user.uid, user.emailLower)
@@ -112,7 +123,7 @@ class EditorViewModel(
                     projectUnavailable = loaded == null,
                     project = loaded,
                     activeTool = if (readOnly) EditorTool.SELECT else it.activeTool,
-                    showFirstLaunchHints = !hintsDismissed && !readOnly && loaded != null,
+                    showFirstLaunchHints = false,
                     userRole = role,
                     isReadOnly = readOnly
                 )
@@ -137,21 +148,16 @@ class EditorViewModel(
                     }
                     return@collect
                 }
-                if (activeDragSnapshotTaken) return@collect
+                if (activeDragSnapshotTaken || hasUnsavedChanges || _uiState.value.saveStatus == SaveStatus.SAVING) return@collect
                 val user = projectRepository.activeUser.value
                 val role = if (user != null) incoming.roleFor(user.uid, user.emailLower) else CollaboratorRole.OWNER
                 val readOnly = role == CollaboratorRole.VIEWER
                 _uiState.update { state ->
-                    val current = state.project
-                    val resolved = when {
-                        current == null -> incoming
-                        state.saveStatus == SaveStatus.SAVING -> ObjectConflictMerger.mergeProjects(current, incoming)
-                        else -> incoming
-                    }
+                    if (hasUnsavedChanges || state.saveStatus == SaveStatus.SAVING) return@update state
                     state.copy(
                         isLoading = false,
                         projectUnavailable = false,
-                        project = resolved,
+                        project = incoming,
                         userRole = role,
                         isReadOnly = readOnly,
                         activeTool = if (readOnly) EditorTool.SELECT else state.activeTool,
@@ -173,6 +179,16 @@ class EditorViewModel(
         viewModelScope.launch {
             prefsRepository.handednessMode.collect { mode ->
                 _uiState.update { it.copy(handednessMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            prefsRepository.furnitureLibraryTab.collect { tab ->
+                _uiState.update { it.copy(selectedFurnitureTab = tab) }
+            }
+        }
+        viewModelScope.launch {
+            prefsRepository.recentColors.collect { colors ->
+                _uiState.update { it.copy(recentColors = colors) }
             }
         }
     }
@@ -197,8 +213,7 @@ class EditorViewModel(
                 dimensionAnchorMm = null,
                 calibrationPoint1Mm = null,
                 pendingCalibrationPrompt = null,
-                longPressMenu = null,
-                pendingMoveTarget = null
+                showOptionsPanel = if (tool == EditorTool.SELECT) state.showOptionsPanel else false
             )
         }
     }
@@ -222,8 +237,16 @@ class EditorViewModel(
             it.copy(
                 showFurnitureLibrary = show,
                 showSummaryPanel = false,
-                showVersionHistory = false
+                showVersionHistory = false,
+                showOptionsPanel = if (show) false else it.showOptionsPanel
             )
+        }
+    }
+
+    fun selectFurnitureLibraryTab(tab: FurnitureLibraryTab) {
+        _uiState.update { it.copy(selectedFurnitureTab = tab) }
+        viewModelScope.launch {
+            prefsRepository.setFurnitureLibraryTab(tab)
         }
     }
 
@@ -232,7 +255,8 @@ class EditorViewModel(
             it.copy(
                 showSummaryPanel = show,
                 showFurnitureLibrary = false,
-                showVersionHistory = false
+                showVersionHistory = false,
+                showOptionsPanel = if (show) false else it.showOptionsPanel
             )
         }
     }
@@ -243,7 +267,8 @@ class EditorViewModel(
             it.copy(
                 showVersionHistory = show,
                 showFurnitureLibrary = false,
-                showSummaryPanel = false
+                showSummaryPanel = false,
+                showOptionsPanel = if (show) false else it.showOptionsPanel
             )
         }
     }
@@ -314,6 +339,7 @@ class EditorViewModel(
                 showFurnitureLibrary = false,
                 showSummaryPanel = false,
                 showVersionHistory = false,
+                showOptionsPanel = if (enabled) false else it.showOptionsPanel,
                 selectedTargets = if (enabled) emptySet() else it.selectedTargets,
                 activeGuides = emptyList()
             )
@@ -347,6 +373,270 @@ class EditorViewModel(
     }
 
     // -------------------------------------------------------------------------
+    // Board Background & Figure Colour Controls
+    // -------------------------------------------------------------------------
+
+    fun setShowDrawingColorPicker(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showDrawingColorPicker = show,
+                showBoardBackgroundPicker = if (show) false else it.showBoardBackgroundPicker
+            )
+        }
+    }
+
+    fun setShowBoardBackgroundPicker(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showBoardBackgroundPicker = show,
+                showDrawingColorPicker = if (show) false else it.showDrawingColorPicker
+            )
+        }
+    }
+
+    fun setActiveDrawColor(colorArgb: Long?) {
+        val opaque = colorArgb?.let { ArchitecturalPalette.opaqueOf(it) }
+        _uiState.update { it.copy(activeDrawColorArgb = opaque) }
+        if (opaque != null) {
+            recordRecentColor(opaque)
+        }
+    }
+
+    fun recordRecentColor(colorArgb: Long) {
+        val opaque = ArchitecturalPalette.opaqueOf(colorArgb)
+        _uiState.update { state ->
+            val updated = (listOf(opaque) + state.recentColors.filterNot { it == opaque }).take(8)
+            state.copy(recentColors = updated)
+        }
+        viewModelScope.launch {
+            prefsRepository.addRecentColor(opaque)
+        }
+    }
+
+    fun setBoardBackground(preset: BoardBackgroundPreset, customColorArgb: Long? = null) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val resolvedColor = when {
+            preset == BoardBackgroundPreset.CUSTOM && customColorArgb != null ->
+                ArchitecturalPalette.opaqueOf(customColorArgb)
+            preset == BoardBackgroundPreset.CUSTOM ->
+                project.settings.boardBackgroundColorArgb
+            else -> preset.defaultColorArgb
+        }
+        if (project.settings.boardBackgroundPreset == preset &&
+            project.settings.boardBackgroundColorArgb == resolvedColor
+        ) {
+            return
+        }
+        mutateProject { current ->
+            current.copy(
+                settings = current.settings.copy(
+                    boardBackgroundPreset = preset,
+                    boardBackgroundColorArgb = resolvedColor
+                )
+            )
+        }
+        if (preset == BoardBackgroundPreset.CUSTOM && customColorArgb != null) {
+            recordRecentColor(resolvedColor)
+        }
+    }
+
+    fun recolorSelectedTargets(colorArgb: Long, fillOpacity: Float? = null) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val targets = _uiState.value.selectedTargets
+        if (targets.isEmpty()) return
+        if (isSelectionFullyLocked(project, targets)) {
+            showTransientBanner("Selection is locked — unlock first to edit")
+            return
+        }
+        val opaque = ArchitecturalPalette.opaqueOf(colorArgb)
+        mutateProject { current ->
+            current.copy(
+                walls = current.walls.map { w ->
+                    if (SelectionTarget.WallTarget(w.id) in targets && !w.isLocked) {
+                        w.copy(colorArgb = opaque)
+                    } else w
+                },
+                openings = current.openings.map { op ->
+                    if (SelectionTarget.OpeningTarget(op.id) in targets && !op.isLocked) {
+                        op.copy(colorArgb = opaque)
+                    } else op
+                },
+                furniture = current.furniture.map { f ->
+                    if (SelectionTarget.FurnitureTarget(f.id) in targets && !f.isLocked) {
+                        f.copy(
+                            colorArgb = opaque,
+                            fillOpacity = fillOpacity?.coerceIn(0.05f, 1f) ?: f.fillOpacity
+                        )
+                    } else f
+                },
+                rooms = current.rooms.map { r ->
+                    if (SelectionTarget.RoomTarget(r.id) in targets && !r.isLocked) {
+                        val alpha = fillOpacity?.coerceIn(0.05f, 1f)
+                            ?: ArchitecturalPalette.opacityOf(r.colorArgb).coerceIn(0.05f, 1f)
+                        r.copy(colorArgb = ArchitecturalPalette.withOpacity(opaque, alpha))
+                    } else r
+                },
+                labels = current.labels.map { l ->
+                    if (SelectionTarget.LabelTarget(l.id) in targets && !l.isLocked) {
+                        l.copy(colorArgb = opaque)
+                    } else l
+                },
+                freehandNotes = current.freehandNotes.map { n ->
+                    if (SelectionTarget.NoteTarget(n.id) in targets && !n.isLocked) {
+                        n.copy(colorArgb = opaque)
+                    } else n
+                },
+                dimensions = current.dimensions.map { d ->
+                    if (SelectionTarget.DimensionTarget(d.id) in targets && !d.isLocked) {
+                        d.copy(colorArgb = opaque)
+                    } else d
+                }
+            )
+        }
+        recordRecentColor(opaque)
+    }
+
+    fun applyColorToAllOfType(
+        target: SelectionTarget,
+        colorArgb: Long,
+        fillOpacity: Float? = null
+    ) {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val opaque = ArchitecturalPalette.opaqueOf(colorArgb)
+        val bannerLabel: String = when (target) {
+            is SelectionTarget.WallTarget -> {
+                mutateProject { current ->
+                    current.copy(walls = current.walls.map { if (it.isLocked) it else it.copy(colorArgb = opaque) })
+                }
+                "Applied colour to all walls"
+            }
+            is SelectionTarget.OpeningTarget -> {
+                val kind = project.openings.firstOrNull { it.id == target.openingId }?.kind ?: return
+                mutateProject { current ->
+                    current.copy(
+                        openings = current.openings.map { op ->
+                            if (op.kind == kind && !op.isLocked) op.copy(colorArgb = opaque) else op
+                        }
+                    )
+                }
+                "Applied colour to all ${kind.displayName.lowercase()}s"
+            }
+            is SelectionTarget.FurnitureTarget -> {
+                mutateProject { current ->
+                    current.copy(
+                        furniture = current.furniture.map { f ->
+                            if (f.isLocked) f else f.copy(
+                                colorArgb = opaque,
+                                fillOpacity = fillOpacity?.coerceIn(0.05f, 1f) ?: f.fillOpacity
+                            )
+                        }
+                    )
+                }
+                "Applied colour to all furniture"
+            }
+            is SelectionTarget.RoomTarget -> {
+                val alpha = fillOpacity?.coerceIn(0.05f, 1f)
+                    ?: ArchitecturalPalette.opacityOf(colorArgb).takeIf { it in 0.05f..0.99f }
+                    ?: ArchitecturalPalette.DEFAULT_ROOM_FILL_OPACITY
+                val roomArgb = ArchitecturalPalette.withOpacity(opaque, alpha)
+                mutateProject { current ->
+                    current.copy(rooms = current.rooms.map { if (it.isLocked) it else it.copy(colorArgb = roomArgb) })
+                }
+                "Applied floor colour to all rooms"
+            }
+            is SelectionTarget.LabelTarget -> {
+                mutateProject { current ->
+                    current.copy(labels = current.labels.map { if (it.isLocked) it else it.copy(colorArgb = opaque) })
+                }
+                "Applied colour to all labels"
+            }
+            is SelectionTarget.NoteTarget -> {
+                mutateProject { current ->
+                    current.copy(freehandNotes = current.freehandNotes.map { if (it.isLocked) it else it.copy(colorArgb = opaque) })
+                }
+                "Applied colour to all freehand lines"
+            }
+            is SelectionTarget.DimensionTarget -> {
+                mutateProject { current ->
+                    current.copy(dimensions = current.dimensions.map { if (it.isLocked) it else it.copy(colorArgb = opaque) })
+                }
+                "Applied colour to all dimensions"
+            }
+        }
+        recordRecentColor(opaque)
+        showTransientBanner(bannerLabel)
+    }
+
+    fun resetSelectedColorsToDefault() {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val targets = _uiState.value.selectedTargets
+        if (targets.isEmpty()) return
+        if (isSelectionFullyLocked(project, targets)) {
+            showTransientBanner("Selection is locked — unlock first to edit")
+            return
+        }
+        mutateProject { current ->
+            current.copy(
+                walls = current.walls.map { w ->
+                    if (SelectionTarget.WallTarget(w.id) in targets && !w.isLocked) {
+                        w.copy(colorArgb = ArchitecturalPalette.WALL_SLATE)
+                    } else w
+                },
+                openings = current.openings.map { op ->
+                    if (SelectionTarget.OpeningTarget(op.id) in targets && !op.isLocked) {
+                        op.copy(colorArgb = null)
+                    } else op
+                },
+                furniture = current.furniture.map { f ->
+                    if (SelectionTarget.FurnitureTarget(f.id) in targets && !f.isLocked) {
+                        f.copy(
+                            colorArgb = f.category.defaultColorArgb,
+                            fillOpacity = ArchitecturalPalette.DEFAULT_FURNITURE_FILL_OPACITY
+                        )
+                    } else f
+                },
+                rooms = current.rooms.map { r ->
+                    if (SelectionTarget.RoomTarget(r.id) in targets && !r.isLocked) {
+                        r.copy(colorArgb = ArchitecturalPalette.FLOOR_OAK)
+                    } else r
+                },
+                labels = current.labels.map { l ->
+                    if (SelectionTarget.LabelTarget(l.id) in targets && !l.isLocked) {
+                        l.copy(colorArgb = ArchitecturalPalette.WALL_SLATE)
+                    } else l
+                },
+                freehandNotes = current.freehandNotes.map { n ->
+                    if (SelectionTarget.NoteTarget(n.id) in targets && !n.isLocked) {
+                        n.copy(colorArgb = ArchitecturalPalette.NOTE_TERRACOTTA)
+                    } else n
+                },
+                dimensions = current.dimensions.map { d ->
+                    if (SelectionTarget.DimensionTarget(d.id) in targets && !d.isLocked) {
+                        d.copy(colorArgb = ArchitecturalPalette.WALL_COBALT)
+                    } else d
+                }
+            )
+        }
+        showTransientBanner("Reset to default colour")
+    }
+
+    // -------------------------------------------------------------------------
     // Door & Window Tools
     // -------------------------------------------------------------------------
 
@@ -366,13 +656,20 @@ class EditorViewModel(
             widthMm = effectiveW,
             snapStepMm = project.settings.snapStep.stepMm
         )
+        val defaults = project.settings.defaultHeights
+        val wallHeightMm = HeightValidationEngine.resolveWallEffectiveHeightMm(wall, project.rooms, project.settings)
+        val rawHeight = if (kind == OpeningKind.DOOR) defaults.doorHeightMm else defaults.windowHeightMm
+        val rawElev = if (kind == OpeningKind.DOOR) defaults.doorElevationMm else defaults.windowElevationMm
+        val safeElev = rawElev.coerceIn(0.0, (wallHeightMm - 100.0).coerceAtLeast(0.0))
+        val safeHeight = rawHeight.coerceIn(100.0, (wallHeightMm - safeElev).coerceAtLeast(100.0))
         val opening = WallOpening(
             wallId = wall.id,
             kind = kind,
             offsetAlongWallMm = offsetMm,
             widthMm = effectiveW,
-            heightMm = if (kind == OpeningKind.DOOR) 2100.0 else 1200.0,
-            sillHeightMm = if (kind == OpeningKind.DOOR) 0.0 else 900.0
+            heightMm = safeHeight,
+            sillHeightMm = safeElev,
+            colorArgb = _uiState.value.activeDrawColorArgb
         )
         mutateProject { current ->
             current.copy(openings = current.openings + opening)
@@ -451,17 +748,46 @@ class EditorViewModel(
         openingId: String,
         widthMm: Double,
         heightMm: Double,
-        sillHeightMm: Double
-    ) {
+        sillHeightMm: Double,
+        colorArgb: Long? = null,
+        updateColor: Boolean = false
+    ): String? {
         if (_uiState.value.isReadOnly) {
-            showTransientBanner("View-only access: editing disabled")
-            return
+            val msg = "View-only access: editing disabled"
+            showTransientBanner(msg)
+            return msg
         }
-        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        val project = _uiState.value.project ?: return null
+        val existing = project.openings.firstOrNull { it.id == openingId } ?: return null
         if (existing.isLocked) {
-            showTransientBanner("Opening is locked — unlock first to edit")
-            return
+            val msg = "Opening is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
         }
+        val widthErr = HeightValidationEngine.validatePositiveDimension(widthMm, "Width")
+        if (widthErr != null) {
+            showTransientBanner(widthErr)
+            return widthErr
+        }
+        val hostWall = project.walls.firstOrNull { it.id == existing.wallId }
+        val maxWallHeightMm = if (hostWall != null) {
+            HeightValidationEngine.resolveWallEffectiveHeightMm(hostWall, project.rooms, project.settings)
+        } else {
+            project.settings.defaultHeights.ceilingHeightMm
+        }
+        val heightErr = HeightValidationEngine.validateHeightAndElevation(
+            heightMm = heightMm,
+            elevationMm = sillHeightMm,
+            maxCeilingMm = maxWallHeightMm,
+            unitSystem = project.settings.unitSystem,
+            decimals = project.settings.dimensionDecimals,
+            ceilingLabel = if (hostWall?.heightMm != null) "wall height" else "ceiling"
+        )
+        if (heightErr != null) {
+            showTransientBanner(heightErr)
+            return heightErr
+        }
+        val nextColor = if (updateColor) colorArgb?.let { ArchitecturalPalette.opaqueOf(it) } else existing.colorArgb
         mutateProject { current ->
             val wallsById = current.walls.associateBy { it.id }
             current.copy(
@@ -470,17 +796,22 @@ class EditorViewModel(
                     else {
                         val wallLen = wallsById[op.wallId]?.lengthMm ?: 4000.0
                         val maxW = maxOf(100.0, wallLen * 0.95)
-                        val clampedW = widthMm.coerceIn(minOf(300.0, maxW), maxW)
+                        val clampedW = widthMm.coerceAtMost(maxW)
                         op.copy(
                             widthMm = clampedW,
-                            heightMm = heightMm.coerceIn(300.0, 4500.0),
-                            sillHeightMm = sillHeightMm.coerceIn(0.0, 3000.0),
+                            heightMm = heightMm,
+                            sillHeightMm = sillHeightMm,
+                            colorArgb = nextColor,
                             offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(op.offsetAlongWallMm, clampedW, wallLen)
                         )
                     }
                 }
             )
         }
+        if (updateColor && nextColor != null) {
+            recordRecentColor(nextColor)
+        }
+        return null
     }
 
     fun updateDoorProperties(
@@ -494,9 +825,28 @@ class EditorViewModel(
             showTransientBanner("View-only access: editing disabled")
             return
         }
-        val existing = _uiState.value.project?.openings?.firstOrNull { it.id == openingId } ?: return
+        val project = _uiState.value.project ?: return
+        val existing = project.openings.firstOrNull { it.id == openingId } ?: return
         if (existing.isLocked) {
             showTransientBanner("Door is locked — unlock first to edit")
+            return
+        }
+        val hostWall = project.walls.firstOrNull { it.id == existing.wallId }
+        val maxWallHeightMm = if (hostWall != null) {
+            HeightValidationEngine.resolveWallEffectiveHeightMm(hostWall, project.rooms, project.settings)
+        } else {
+            project.settings.defaultHeights.ceilingHeightMm
+        }
+        val heightErr = HeightValidationEngine.validateHeightAndElevation(
+            heightMm = heightMm,
+            elevationMm = existing.sillHeightMm,
+            maxCeilingMm = maxWallHeightMm,
+            unitSystem = project.settings.unitSystem,
+            decimals = project.settings.dimensionDecimals,
+            ceilingLabel = if (hostWall?.heightMm != null) "wall height" else "ceiling"
+        )
+        if (heightErr != null) {
+            showTransientBanner(heightErr)
             return
         }
         mutateProject { current ->
@@ -510,7 +860,7 @@ class EditorViewModel(
                         val clampedW = widthMm.coerceIn(minOf(300.0, maxW), maxW)
                         op.copy(
                             widthMm = clampedW,
-                            heightMm = heightMm.coerceIn(300.0, 4500.0),
+                            heightMm = heightMm,
                             hingeAtStart = hingeAtStart,
                             swingSide = if (swingSide >= 0) 1 else -1,
                             offsetAlongWallMm = ObjectSnapEngine.clampOpeningOffset(op.offsetAlongWallMm, clampedW, wallLen)
@@ -561,13 +911,16 @@ class EditorViewModel(
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
         val snappedStart = GeometryEngine.snapToStep(viewportCenterMm, project.settings.snapStep.stepMm)
+        val defaults = project.settings.defaultHeights
         val rawItem = FurnitureItem(
             category = category,
             name = category.defaultName,
             centerMm = snappedStart,
             widthMm = category.defaultWidthMm,
             depthMm = category.defaultDepthMm,
-            colorArgb = category.defaultColorArgb
+            heightMm = defaults.heightFor(category),
+            elevationMm = defaults.elevationFor(category),
+            colorArgb = _uiState.value.activeDrawColorArgb ?: category.defaultColorArgb
         )
         val snapped = ObjectSnapEngine.snapFurniturePosition(
             candidate = rawItem,
@@ -666,28 +1019,73 @@ class EditorViewModel(
         widthMm: Double,
         depthMm: Double,
         rotationDeg: Float,
-        colorArgb: Long
-    ) {
-        if (_uiState.value.isReadOnly) return
-        val existing = _uiState.value.project?.furniture?.firstOrNull { it.id == furnitureId } ?: return
-        if (existing.isLocked) {
-            showTransientBanner("${existing.name} is locked — unlock first to edit")
-            return
+        colorArgb: Long,
+        heightMm: Double? = null,
+        elevationMm: Double? = null,
+        fillOpacity: Float? = null
+    ): String? {
+        if (_uiState.value.isReadOnly) {
+            val msg = "View-only access: editing disabled"
+            showTransientBanner(msg)
+            return msg
         }
+        val project = _uiState.value.project ?: return null
+        val existing = project.furniture.firstOrNull { it.id == furnitureId } ?: return null
+        if (existing.isLocked) {
+            val msg = "${existing.name} is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
+        }
+        val wErr = HeightValidationEngine.validatePositiveDimension(widthMm, "Width")
+        if (wErr != null) {
+            showTransientBanner(wErr)
+            return wErr
+        }
+        val dErr = HeightValidationEngine.validatePositiveDimension(depthMm, "Length")
+        if (dErr != null) {
+            showTransientBanner(dErr)
+            return dErr
+        }
+        val targetHeightMm = heightMm ?: existing.heightMm
+        val targetElevationMm = elevationMm ?: existing.elevationMm
+        val ceilingMm = HeightValidationEngine.resolveCeilingAtPointMm(
+            pointMm = existing.centerMm,
+            rooms = project.rooms,
+            settings = project.settings
+        )
+        val hErr = HeightValidationEngine.validateHeightAndElevation(
+            heightMm = targetHeightMm,
+            elevationMm = targetElevationMm,
+            maxCeilingMm = ceilingMm,
+            unitSystem = project.settings.unitSystem,
+            decimals = project.settings.dimensionDecimals
+        )
+        if (hErr != null) {
+            showTransientBanner(hErr)
+            return hErr
+        }
+        val opaqueColor = ArchitecturalPalette.opaqueOf(colorArgb)
         mutateProject { current ->
             current.copy(
                 furniture = current.furniture.map { item ->
                     if (item.id != furnitureId) item
                     else item.copy(
                         name = name.trim().ifEmpty { item.name },
-                        widthMm = widthMm.coerceIn(200.0, 8000.0),
-                        depthMm = depthMm.coerceIn(200.0, 8000.0),
+                        widthMm = widthMm.coerceAtMost(8000.0),
+                        depthMm = depthMm.coerceAtMost(8000.0),
+                        heightMm = targetHeightMm,
+                        elevationMm = targetElevationMm,
                         rotationDeg = (((rotationDeg % 360f) + 360f) % 360f),
-                        colorArgb = colorArgb
+                        colorArgb = opaqueColor,
+                        fillOpacity = fillOpacity?.coerceIn(0.05f, 1f) ?: item.fillOpacity
                     )
                 }
             )
         }
+        if (opaqueColor != existing.colorArgb) {
+            recordRecentColor(opaqueColor)
+        }
+        return null
     }
 
     fun rotateFurnitureBy(furnitureId: String, deltaDeg: Float) {
@@ -1081,10 +1479,13 @@ class EditorViewModel(
                 showTransientBanner("Tap a second point to finish measurement")
                 return
             }
+            val defaults = project.settings.defaultHeights
             val newDimension = DimensionLine(
                 startMm = first,
                 endMm = snapped,
-                colorArgb = ArchitecturalPalette.WALL_COBALT
+                heightMm = defaults.dimensionHeightMm,
+                elevationMm = defaults.dimensionElevationMm,
+                colorArgb = _uiState.value.activeDrawColorArgb ?: ArchitecturalPalette.WALL_COBALT
             )
             mutateProject { current -> current.copy(dimensions = current.dimensions + newDimension) }
             _uiState.update { it.copy(dimensionAnchorMm = null) }
@@ -1119,7 +1520,7 @@ class EditorViewModel(
             startMm = snapped.startMm,
             endMm = snapped.endMm,
             thicknessMm = project.settings.defaultWallThicknessMm,
-            colorArgb = ArchitecturalPalette.WALL_SLATE
+            colorArgb = _uiState.value.activeDrawColorArgb ?: ArchitecturalPalette.WALL_SLATE
         )
 
         mutateProject { current -> current.copy(walls = current.walls + newWall) }
@@ -1227,9 +1628,16 @@ class EditorViewModel(
     fun confirmCreateRoom(name: String, colorArgb: Long) {
         if (_uiState.value.isReadOnly) return
         val pending = _uiState.value.pendingRoomPrompt ?: return
-        val cleanName = name.trim().ifEmpty { "Room ${(_uiState.value.project?.rooms?.size ?: 0) + 1}" }
-        val room = Room(name = cleanName, polygonMm = pending.polygonMm, colorArgb = colorArgb)
+        val project = _uiState.value.project ?: return
+        val cleanName = name.trim().ifEmpty { "Room ${(project.rooms.size) + 1}" }
+        val room = Room(
+            name = cleanName,
+            polygonMm = pending.polygonMm,
+            ceilingHeightMm = project.settings.defaultHeights.ceilingHeightMm,
+            colorArgb = colorArgb
+        )
         mutateProject { current -> current.copy(rooms = current.rooms + room) }
+        recordRecentColor(colorArgb)
         _uiState.update {
             it.copy(
                 pendingRoomPrompt = null,
@@ -1245,7 +1653,13 @@ class EditorViewModel(
     fun commitFreehandNote(pointsMm: List<StrokePointMm>) {
         if (_uiState.value.isReadOnly) return
         if (pointsMm.size < 2) return
-        val note = FreehandNote(pointsMm = pointsMm, colorArgb = ArchitecturalPalette.NOTE_TERRACOTTA)
+        val defaults = _uiState.value.project?.settings?.defaultHeights ?: com.example.model.DefaultHeightsMm()
+        val note = FreehandNote(
+            pointsMm = pointsMm,
+            colorArgb = _uiState.value.activeDrawColorArgb ?: ArchitecturalPalette.NOTE_TERRACOTTA,
+            heightMm = defaults.freehandHeightMm,
+            elevationMm = defaults.freehandElevationMm
+        )
         mutateProject { current -> current.copy(freehandNotes = current.freehandNotes + note) }
     }
 
@@ -1262,8 +1676,16 @@ class EditorViewModel(
             dismissLabelPrompt()
             return
         }
-        val label = PlanLabel(text = trimmed, positionMm = pending.positionMm, colorArgb = colorArgb)
+        val defaults = _uiState.value.project?.settings?.defaultHeights ?: com.example.model.DefaultHeightsMm()
+        val label = PlanLabel(
+            text = trimmed,
+            positionMm = pending.positionMm,
+            heightMm = defaults.labelHeightMm,
+            elevationMm = defaults.labelElevationMm,
+            colorArgb = colorArgb
+        )
         mutateProject { current -> current.copy(labels = current.labels + label) }
+        recordRecentColor(colorArgb)
         _uiState.update {
             it.copy(
                 pendingLabelPrompt = null,
@@ -1347,7 +1769,7 @@ class EditorViewModel(
     }
 
     // -------------------------------------------------------------------------
-    // Selection, Overlap Cycling, Dragging & Long-Press Menu
+    // Selection, Overlap Cycling & Dragging
     // -------------------------------------------------------------------------
 
     fun selectAt(
@@ -1361,9 +1783,10 @@ class EditorViewModel(
             lastTapCyclePointMm = null
             lastTapCycleHits = emptyList()
             _uiState.update { state ->
+                val clearAll = !state.isMultiSelectMode
                 state.copy(
-                    selectedTargets = if (state.isMultiSelectMode) state.selectedTargets else emptySet(),
-                    longPressMenu = null
+                    selectedTargets = if (clearAll) emptySet() else state.selectedTargets,
+                    showOptionsPanel = if (clearAll) false else state.showOptionsPanel
                 )
             }
             return null
@@ -1378,7 +1801,7 @@ class EditorViewModel(
                 } else {
                     state.selectedTargets + topHit
                 }
-                state.copy(selectedTargets = nextSet, longPressMenu = null)
+                state.copy(selectedTargets = nextSet)
             }
             return topHit
         }
@@ -1387,7 +1810,6 @@ class EditorViewModel(
         if (stateBefore.selectedTargets.size > 1) {
             val existingHit = hits.firstOrNull { it in stateBefore.selectedTargets }
             if (existingHit != null) {
-                _uiState.update { it.copy(longPressMenu = null) }
                 return existingHit
             }
         }
@@ -1406,7 +1828,14 @@ class EditorViewModel(
 
         lastTapCyclePointMm = pointMm
         lastTapCycleHits = hits
-        _uiState.update { it.copy(selectedTargets = setOf(chosen), longPressMenu = null) }
+        _uiState.update {
+            it.copy(
+                selectedTargets = setOf(chosen),
+                showFurnitureLibrary = false,
+                showSummaryPanel = false,
+                showVersionHistory = false
+            )
+        }
         return chosen
     }
 
@@ -1429,7 +1858,11 @@ class EditorViewModel(
         }
         lastTapCyclePointMm = pointMm
         lastTapCycleHits = hits
-        _uiState.update { it.copy(selectedTargets = setOf(chosen), longPressMenu = null) }
+        _uiState.update {
+            it.copy(
+                selectedTargets = setOf(chosen)
+            )
+        }
         return chosen
     }
 
@@ -1442,8 +1875,7 @@ class EditorViewModel(
             ?.let { SelectionTarget.RoomTarget(it.id) }
         _uiState.update { state ->
             state.copy(
-                selectedTargets = if (roomTarget != null) setOf(roomTarget) else emptySet(),
-                longPressMenu = null
+                selectedTargets = if (roomTarget != null) setOf(roomTarget) else emptySet()
             )
         }
         return roomTarget
@@ -1456,13 +1888,13 @@ class EditorViewModel(
             it.copy(
                 selectedTargets = emptySet(),
                 activeGuides = emptyList(),
-                longPressMenu = null
+                showOptionsPanel = false
             )
         }
     }
 
     // -------------------------------------------------------------------------
-    // Long-Press Menu (Walls, Doors & Windows) + Move / Edit / Delete
+    // Double-Tap Compact Options Panel + Edit / Delete
     // -------------------------------------------------------------------------
 
     fun isTargetLocked(project: Project, target: SelectionTarget): Boolean = when (target) {
@@ -1475,8 +1907,7 @@ class EditorViewModel(
         is SelectionTarget.DimensionTarget -> project.dimensions.firstOrNull { it.id == target.dimensionId }?.isLocked == true
     }
 
-    fun openLongPressMenu(target: SelectionTarget, anchorScreenPx: Offset) {
-        if (target !is SelectionTarget.WallTarget && target !is SelectionTarget.OpeningTarget) return
+    fun openOptionsPanelForTarget(target: SelectionTarget) {
         if (_uiState.value.isReadOnly) {
             showTransientBanner("View-only access: editing disabled")
             return
@@ -1485,20 +1916,37 @@ class EditorViewModel(
         val exists = when (target) {
             is SelectionTarget.WallTarget -> project.walls.any { it.id == target.wallId }
             is SelectionTarget.OpeningTarget -> project.openings.any { it.id == target.openingId }
+            is SelectionTarget.RoomTarget -> project.rooms.any { it.id == target.roomId }
+            is SelectionTarget.FurnitureTarget -> project.furniture.any { it.id == target.furnitureId }
+            is SelectionTarget.LabelTarget -> project.labels.any { it.id == target.labelId }
+            is SelectionTarget.DimensionTarget -> project.dimensions.any { it.id == target.dimensionId }
+            is SelectionTarget.NoteTarget -> project.freehandNotes.any { it.id == target.noteId }
         }
         if (!exists) return
-        _uiState.update {
-            it.copy(
-                selectedTargets = setOf(target),
-                longPressMenu = LongPressObjectMenuState(target = target, anchorScreenPx = anchorScreenPx),
-                pendingMoveTarget = null,
+        _uiState.update { state ->
+            val nextSelection = if (state.selectedTargets.size > 1 && target in state.selectedTargets) {
+                state.selectedTargets
+            } else {
+                setOf(target)
+            }
+            state.copy(
+                selectedTargets = nextSelection,
+                showOptionsPanel = true,
+                showFurnitureLibrary = false,
+                showSummaryPanel = false,
+                showVersionHistory = false,
                 editingTarget = null
             )
         }
     }
 
-    fun dismissLongPressMenu() {
-        _uiState.update { it.copy(longPressMenu = null) }
+    fun closeOptionsPanel() {
+        _uiState.update {
+            it.copy(
+                showOptionsPanel = false,
+                editingTarget = null
+            )
+        }
     }
 
     fun openEditForTarget(target: SelectionTarget) {
@@ -1509,14 +1957,11 @@ class EditorViewModel(
         val project = _uiState.value.project ?: return
         if (isTargetLocked(project, target)) {
             showTransientBanner("Object is locked — unlock first to edit")
-            _uiState.update { it.copy(longPressMenu = null) }
             return
         }
         _uiState.update {
             it.copy(
                 selectedTargets = setOf(target),
-                longPressMenu = null,
-                pendingMoveTarget = null,
                 editingTarget = target
             )
         }
@@ -1524,39 +1969,6 @@ class EditorViewModel(
 
     fun dismissEditDialog() {
         _uiState.update { it.copy(editingTarget = null) }
-    }
-
-    fun startMoveFromLongPress(target: SelectionTarget) {
-        if (target !is SelectionTarget.WallTarget && target !is SelectionTarget.OpeningTarget) return
-        if (_uiState.value.isReadOnly) {
-            showTransientBanner("View-only access: editing disabled")
-            return
-        }
-        val project = _uiState.value.project ?: return
-        if (isTargetLocked(project, target)) {
-            showTransientBanner("Object is locked — unlock first to move")
-            _uiState.update { it.copy(longPressMenu = null) }
-            return
-        }
-        _uiState.update {
-            it.copy(
-                selectedTargets = setOf(target),
-                longPressMenu = null,
-                editingTarget = null,
-                pendingMoveTarget = target
-            )
-        }
-        showTransientBanner("Drag to move · Release to drop")
-    }
-
-    fun completePendingMove() {
-        endDragMutation()
-        _uiState.update { it.copy(pendingMoveTarget = null) }
-    }
-
-    fun cancelPendingMove() {
-        cancelDragMutation()
-        _uiState.update { it.copy(pendingMoveTarget = null) }
     }
 
     fun deleteTarget(target: SelectionTarget) {
@@ -1567,7 +1979,6 @@ class EditorViewModel(
         val project = _uiState.value.project ?: return
         if (isTargetLocked(project, target)) {
             showTransientBanner("Object is locked — unlock first to delete")
-            _uiState.update { it.copy(longPressMenu = null) }
             return
         }
         mutateProject { current ->
@@ -1597,11 +2008,11 @@ class EditorViewModel(
             }
         }
         _uiState.update {
+            val remaining = it.selectedTargets - target
             it.copy(
-                selectedTargets = it.selectedTargets - target,
-                longPressMenu = null,
+                selectedTargets = remaining,
+                showOptionsPanel = if (remaining.isEmpty()) false else it.showOptionsPanel,
                 editingTarget = if (it.editingTarget == target) null else it.editingTarget,
-                pendingMoveTarget = if (it.pendingMoveTarget == target) null else it.pendingMoveTarget,
                 activeGuides = emptyList()
             )
         }
@@ -1613,7 +2024,7 @@ class EditorViewModel(
 
     fun endDragMutation() {
         if (activeDragSnapshotTaken) {
-            _uiState.value.project?.let { persistImmediately(it) }
+            _uiState.value.project?.let { scheduleDebouncedSave(it) }
         }
         activeDragSnapshotTaken = false
         _uiState.update { it.copy(activeGuides = emptyList()) }
@@ -1627,6 +2038,7 @@ class EditorViewModel(
         if (activeDragSnapshotTaken && undoStack.isNotEmpty()) {
             val original = undoStack.removeLast()
             activeDragSnapshotTaken = false
+            hasUnsavedChanges = false
             _uiState.update {
                 it.copy(
                     project = original,
@@ -1927,16 +2339,40 @@ class EditorViewModel(
         name: String,
         exactLengthMm: Double?,
         thicknessMm: Double,
-        colorArgb: Long
-    ) {
+        colorArgb: Long,
+        heightMm: Double? = null,
+        updateHeight: Boolean = false
+    ): String? {
         if (_uiState.value.isReadOnly) {
-            showTransientBanner("View-only access: editing disabled")
-            return
+            val msg = "View-only access: editing disabled"
+            showTransientBanner(msg)
+            return msg
         }
-        val existing = _uiState.value.project?.walls?.firstOrNull { it.id == wallId } ?: return
+        val project = _uiState.value.project ?: return null
+        val existing = project.walls.firstOrNull { it.id == wallId } ?: return null
         if (existing.isLocked) {
-            showTransientBanner("Wall is locked — unlock first to edit")
-            return
+            val msg = "Wall is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
+        }
+        if (exactLengthMm != null) {
+            val lenErr = HeightValidationEngine.validatePositiveDimension(exactLengthMm, "Length")
+            if (lenErr != null) {
+                showTransientBanner(lenErr)
+                return lenErr
+            }
+        }
+        val thickErr = HeightValidationEngine.validatePositiveDimension(thicknessMm, "Thickness")
+        if (thickErr != null) {
+            showTransientBanner(thickErr)
+            return thickErr
+        }
+        if (updateHeight) {
+            val heightErr = HeightValidationEngine.validateWallHeight(existing, heightMm, project)
+            if (heightErr != null) {
+                showTransientBanner(heightErr)
+                return heightErr
+            }
         }
         mutateProject { current ->
             val updatedWalls = current.walls.map { wall ->
@@ -1947,7 +2383,8 @@ class EditorViewModel(
                     } else wall
                     resized.copy(
                         name = name.trim(),
-                        thicknessMm = thicknessMm.coerceIn(40.0, 800.0),
+                        thicknessMm = thicknessMm.coerceAtMost(1200.0),
+                        heightMm = if (updateHeight) heightMm else wall.heightMm,
                         colorArgb = colorArgb
                     )
                 }
@@ -1972,23 +2409,53 @@ class EditorViewModel(
             } else current.openings
             current.copy(walls = updatedWalls, openings = updatedOpenings)
         }
+        if (colorArgb != existing.colorArgb) {
+            recordRecentColor(colorArgb)
+        }
+        return null
     }
 
-    fun updateRoomProperties(roomId: String, name: String, colorArgb: Long) {
-        if (_uiState.value.isReadOnly) return
-        val room = _uiState.value.project?.rooms?.firstOrNull { it.id == roomId } ?: return
+    fun updateRoomProperties(
+        roomId: String,
+        name: String,
+        colorArgb: Long,
+        ceilingHeightMm: Double? = null
+    ): String? {
+        if (_uiState.value.isReadOnly) {
+            val msg = "View-only access: editing disabled"
+            showTransientBanner(msg)
+            return msg
+        }
+        val project = _uiState.value.project ?: return null
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return null
         if (room.isLocked) {
-            showTransientBanner("Room is locked — unlock first to edit")
-            return
+            val msg = "Room is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
+        }
+        if (ceilingHeightMm != null) {
+            val ceilErr = HeightValidationEngine.validateRoomCeilingHeight(room, ceilingHeightMm, project)
+            if (ceilErr != null) {
+                showTransientBanner(ceilErr)
+                return ceilErr
+            }
         }
         mutateProject { current ->
             current.copy(
                 rooms = current.rooms.map { r ->
                     if (r.id != roomId) r
-                    else r.copy(name = name.trim().ifEmpty { r.name }, colorArgb = colorArgb)
+                    else r.copy(
+                        name = name.trim().ifEmpty { r.name },
+                        ceilingHeightMm = ceilingHeightMm ?: r.ceilingHeightMm,
+                        colorArgb = colorArgb
+                    )
                 }
             )
         }
+        if (colorArgb != room.colorArgb) {
+            recordRecentColor(colorArgb)
+        }
+        return null
     }
 
     /**
@@ -2031,38 +2498,201 @@ class EditorViewModel(
         }
     }
 
-    fun updateLabelProperties(labelId: String, text: String, colorArgb: Long) {
-        if (_uiState.value.isReadOnly) return
-        val existing = _uiState.value.project?.labels?.firstOrNull { it.id == labelId } ?: return
+    fun updateLabelProperties(
+        labelId: String,
+        text: String,
+        colorArgb: Long,
+        heightMm: Double? = null,
+        elevationMm: Double? = null
+    ): String? {
+        if (_uiState.value.isReadOnly) return "View-only access: editing disabled"
+        val project = _uiState.value.project ?: return null
+        val existing = project.labels.firstOrNull { it.id == labelId } ?: return null
         if (existing.isLocked) {
-            showTransientBanner("Label is locked — unlock first to edit")
-            return
+            val msg = "Label is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
         }
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return "Label text cannot be empty."
+        val targetH = heightMm ?: existing.heightMm
+        val targetE = elevationMm ?: existing.elevationMm
+        val ceilingMm = HeightValidationEngine.resolveCeilingAtPointMm(existing.positionMm, project.rooms, project.settings)
+        val hErr = HeightValidationEngine.validateHeightAndElevation(
+            targetH, targetE, ceilingMm, project.settings.unitSystem, project.settings.dimensionDecimals
+        )
+        if (hErr != null) {
+            showTransientBanner(hErr)
+            return hErr
+        }
         mutateProject { current ->
             current.copy(
                 labels = current.labels.map { label ->
-                    if (label.id != labelId) label else label.copy(text = clean, colorArgb = colorArgb)
+                    if (label.id != labelId) label
+                    else label.copy(text = clean, colorArgb = colorArgb, heightMm = targetH, elevationMm = targetE)
                 }
             )
         }
+        if (colorArgb != existing.colorArgb) {
+            recordRecentColor(colorArgb)
+        }
+        return null
     }
 
     fun updateDimensionColor(dimensionId: String, colorArgb: Long) {
-        if (_uiState.value.isReadOnly) return
-        val existing = _uiState.value.project?.dimensions?.firstOrNull { it.id == dimensionId } ?: return
+        updateDimensionProperties(dimensionId, colorArgb, null, null)
+    }
+
+    fun updateDimensionProperties(
+        dimensionId: String,
+        colorArgb: Long,
+        heightMm: Double? = null,
+        elevationMm: Double? = null
+    ): String? {
+        if (_uiState.value.isReadOnly) return "View-only access: editing disabled"
+        val project = _uiState.value.project ?: return null
+        val existing = project.dimensions.firstOrNull { it.id == dimensionId } ?: return null
         if (existing.isLocked) {
-            showTransientBanner("Dimension is locked — unlock first to edit")
-            return
+            val msg = "Dimension is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
+        }
+        val targetH = heightMm ?: existing.heightMm
+        val targetE = elevationMm ?: existing.elevationMm
+        val mid = PointMm((existing.startMm.x + existing.endMm.x) * 0.5, (existing.startMm.y + existing.endMm.y) * 0.5)
+        val ceilingMm = HeightValidationEngine.resolveCeilingAtPointMm(mid, project.rooms, project.settings)
+        val hErr = HeightValidationEngine.validateHeightAndElevation(
+            targetH, targetE, ceilingMm, project.settings.unitSystem, project.settings.dimensionDecimals
+        )
+        if (hErr != null) {
+            showTransientBanner(hErr)
+            return hErr
         }
         mutateProject { current ->
             current.copy(
                 dimensions = current.dimensions.map { dim ->
-                    if (dim.id == dimensionId) dim.copy(colorArgb = colorArgb) else dim
+                    if (dim.id == dimensionId) dim.copy(colorArgb = colorArgb, heightMm = targetH, elevationMm = targetE) else dim
                 }
             )
         }
+        if (colorArgb != existing.colorArgb) {
+            recordRecentColor(colorArgb)
+        }
+        return null
+    }
+
+    fun updateFreehandProperties(
+        noteId: String,
+        heightMm: Double,
+        elevationMm: Double,
+        colorArgb: Long? = null
+    ): String? {
+        if (_uiState.value.isReadOnly) return "View-only access: editing disabled"
+        val project = _uiState.value.project ?: return null
+        val existing = project.freehandNotes.firstOrNull { it.id == noteId } ?: return null
+        if (existing.isLocked) {
+            val msg = "Note is locked — unlock first to edit"
+            showTransientBanner(msg)
+            return msg
+        }
+        val anchor = existing.pointsMm.firstOrNull()?.toPointMm() ?: PointMm(0.0, 0.0)
+        val ceilingMm = HeightValidationEngine.resolveCeilingAtPointMm(anchor, project.rooms, project.settings)
+        val hErr = HeightValidationEngine.validateHeightAndElevation(
+            heightMm, elevationMm, ceilingMm, project.settings.unitSystem, project.settings.dimensionDecimals
+        )
+        if (hErr != null) {
+            showTransientBanner(hErr)
+            return hErr
+        }
+        val nextColor = colorArgb?.let { ArchitecturalPalette.opaqueOf(it) } ?: existing.colorArgb
+        mutateProject { current ->
+            current.copy(
+                freehandNotes = current.freehandNotes.map { note ->
+                    if (note.id == noteId) note.copy(heightMm = heightMm, elevationMm = elevationMm, colorArgb = nextColor) else note
+                }
+            )
+        }
+        if (nextColor != existing.colorArgb) {
+            recordRecentColor(nextColor)
+        }
+        return null
+    }
+
+    /**
+     * Applies the project's configured DefaultHeightsMm to all existing unlocked rooms, openings,
+     * and furniture items in a single undoable transaction.
+     */
+    fun applyDefaultHeightsToExisting() {
+        if (_uiState.value.isReadOnly) {
+            showTransientBanner("View-only access: editing disabled")
+            return
+        }
+        val project = _uiState.value.project ?: return
+        val defaults = project.settings.defaultHeights
+        mutateProject { current ->
+            val updatedRooms = current.rooms.map { room ->
+                if (room.isLocked) room else room.copy(ceilingHeightMm = defaults.ceilingHeightMm)
+            }
+            val wallsById = current.walls.associateBy { it.id }
+            val updatedOpenings = current.openings.map { op ->
+                if (op.isLocked) op else {
+                    val hostWall = wallsById[op.wallId]
+                    val maxH = if (hostWall != null) {
+                        HeightValidationEngine.resolveWallEffectiveHeightMm(hostWall, updatedRooms, current.settings)
+                    } else {
+                        defaults.ceilingHeightMm
+                    }
+                    val targetElev = if (op.kind == OpeningKind.DOOR) defaults.doorElevationMm else defaults.windowElevationMm
+                    val targetH = if (op.kind == OpeningKind.DOOR) defaults.doorHeightMm else defaults.windowHeightMm
+                    val safeElev = targetElev.coerceIn(0.0, (maxH - 100.0).coerceAtLeast(0.0))
+                    val safeH = targetH.coerceIn(100.0, (maxH - safeElev).coerceAtLeast(100.0))
+                    op.copy(heightMm = safeH, sillHeightMm = safeElev)
+                }
+            }
+            val updatedFurniture = current.furniture.map { item ->
+                if (item.isLocked) item else {
+                    val ceil = HeightValidationEngine.resolveCeilingAtPointMm(item.centerMm, updatedRooms, current.settings)
+                    val targetElev = defaults.elevationFor(item.category).coerceIn(0.0, (ceil - 50.0).coerceAtLeast(0.0))
+                    val targetH = defaults.heightFor(item.category).coerceIn(50.0, (ceil - targetElev).coerceAtLeast(50.0))
+                    item.copy(heightMm = targetH, elevationMm = targetElev)
+                }
+            }
+            val updatedLabels = current.labels.map { label ->
+                if (label.isLocked) label else {
+                    val ceil = HeightValidationEngine.resolveCeilingAtPointMm(label.positionMm, updatedRooms, current.settings)
+                    val safeElev = defaults.labelElevationMm.coerceIn(0.0, (ceil - 10.0).coerceAtLeast(0.0))
+                    val safeH = defaults.labelHeightMm.coerceIn(10.0, (ceil - safeElev).coerceAtLeast(10.0))
+                    label.copy(heightMm = safeH, elevationMm = safeElev)
+                }
+            }
+            val updatedDimensions = current.dimensions.map { dim ->
+                if (dim.isLocked) dim else {
+                    val mid = PointMm((dim.startMm.x + dim.endMm.x) * 0.5, (dim.startMm.y + dim.endMm.y) * 0.5)
+                    val ceil = HeightValidationEngine.resolveCeilingAtPointMm(mid, updatedRooms, current.settings)
+                    val safeElev = defaults.dimensionElevationMm.coerceIn(0.0, (ceil - 10.0).coerceAtLeast(0.0))
+                    val safeH = defaults.dimensionHeightMm.coerceIn(10.0, (ceil - safeElev).coerceAtLeast(10.0))
+                    dim.copy(heightMm = safeH, elevationMm = safeElev)
+                }
+            }
+            val updatedNotes = current.freehandNotes.map { note ->
+                if (note.isLocked) note else {
+                    val anchor = note.pointsMm.firstOrNull()?.toPointMm() ?: PointMm(0.0, 0.0)
+                    val ceil = HeightValidationEngine.resolveCeilingAtPointMm(anchor, updatedRooms, current.settings)
+                    val safeElev = defaults.freehandElevationMm.coerceIn(0.0, (ceil - 10.0).coerceAtLeast(0.0))
+                    val safeH = defaults.freehandHeightMm.coerceIn(10.0, (ceil - safeElev).coerceAtLeast(10.0))
+                    note.copy(heightMm = safeH, elevationMm = safeElev)
+                }
+            }
+            current.copy(
+                rooms = updatedRooms,
+                openings = updatedOpenings,
+                furniture = updatedFurniture,
+                labels = updatedLabels,
+                dimensions = updatedDimensions,
+                freehandNotes = updatedNotes
+            )
+        }
+        showTransientBanner("Applied default heights to existing items")
     }
 
     fun deleteSelectedItems() {
@@ -2092,15 +2722,32 @@ class EditorViewModel(
                 dimensions = current.dimensions.filterNot { SelectionTarget.DimensionTarget(it.id) in targets && !it.isLocked }
             )
         }
-        _uiState.update { it.copy(selectedTargets = emptySet(), activeGuides = emptyList()) }
+        _uiState.update {
+            it.copy(
+                selectedTargets = emptySet(),
+                showOptionsPanel = false,
+                activeGuides = emptyList()
+            )
+        }
     }
 
     fun updateProjectSettings(transform: (ProjectSettings) -> ProjectSettings) {
         if (_uiState.value.isReadOnly) return
         val project = _uiState.value.project ?: return
-        val updated = project.copy(settings = transform(project.settings))
-        _uiState.update { it.copy(project = updated, saveStatus = SaveStatus.SAVING) }
-        persistImmediately(updated)
+        val nextSettings = transform(project.settings)
+        val boardBgChanged = nextSettings.boardBackgroundPreset != project.settings.boardBackgroundPreset ||
+            nextSettings.boardBackgroundColorArgb != project.settings.boardBackgroundColorArgb
+        if (boardBgChanged) {
+            mutateProject { current ->
+                current.copy(settings = nextSettings)
+            }
+            flushSave()
+        } else {
+            val updated = project.copy(settings = nextSettings)
+            hasUnsavedChanges = true
+            _uiState.update { it.copy(project = updated, saveStatus = SaveStatus.SAVING) }
+            flushSave()
+        }
     }
 
     fun saveProjectSettingsAsGlobalDefaults() {
@@ -2132,6 +2779,7 @@ class EditorViewModel(
             it.copy(
                 project = previous,
                 selectedTargets = emptySet(),
+                showOptionsPanel = false,
                 activeGuides = emptyList(),
                 activeWallUndoConversion = null,
                 canUndo = undoStack.isNotEmpty(),
@@ -2140,7 +2788,7 @@ class EditorViewModel(
                 saveStatus = SaveStatus.SAVING
             )
         }
-        persistImmediately(previous)
+        scheduleDebouncedSave(previous)
     }
 
     fun redo() {
@@ -2155,6 +2803,7 @@ class EditorViewModel(
             it.copy(
                 project = next,
                 selectedTargets = emptySet(),
+                showOptionsPanel = false,
                 activeGuides = emptyList(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
@@ -2162,22 +2811,69 @@ class EditorViewModel(
                 saveStatus = SaveStatus.SAVING
             )
         }
-        persistImmediately(next)
+        scheduleDebouncedSave(next)
     }
 
-    fun flushSave() {
+    /**
+     * Immediately flushes any pending or in-progress edits to the device database.
+     * Runs on an uncancelled background scope so minimising or closing the app never drops edits.
+     * Skips writing if the plan was only viewed without edits (avoiding spurious syncs or date bumps).
+     */
+    fun flushSave(force: Boolean = false) {
         if (_uiState.value.isReadOnly) return
+        val hasPendingWork = force ||
+            hasUnsavedChanges ||
+            activeDragSnapshotTaken ||
+            _uiState.value.saveStatus == SaveStatus.SAVING
+        if (!hasPendingWork) return
         autosaveJob?.cancel()
         val project = _uiState.value.project ?: return
-        val gen = ++saveGeneration
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                projectRepository.saveProject(project)
+        val gen = saveGeneration.incrementAndGet()
+        hasUnsavedChanges = true
+        _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
+        autosaveJob = emergencySaveScope.launch {
+            val savedOk = withContext(NonCancellable) {
+                persistMutex.withLock {
+                    if (gen < saveGeneration.get()) {
+                        return@withLock false
+                    }
+                    runCatching {
+                        projectRepository.saveProject(project)
+                    }.isSuccess
+                }
             }
-            if (gen == saveGeneration) {
+            if (savedOk && gen == saveGeneration.get()) {
+                hasUnsavedChanges = false
                 _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
             }
         }
+    }
+
+    /**
+     * Suspends until the current project state is written to Room SQLite.
+     */
+    suspend fun flushSaveNow(): Boolean {
+        if (_uiState.value.isReadOnly) return true
+        autosaveJob?.cancel()
+        val project = _uiState.value.project ?: return false
+        val gen = saveGeneration.incrementAndGet()
+        hasUnsavedChanges = true
+        _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
+        val savedOk = withContext(NonCancellable) {
+            persistMutex.withLock {
+                if (gen < saveGeneration.get()) {
+                    return@withLock false
+                }
+                runCatching {
+                    projectRepository.saveProject(project)
+                }.isSuccess
+            }
+        }
+        if (savedOk && gen == saveGeneration.get()) {
+            hasUnsavedChanges = false
+            _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+        }
+        return savedOk
     }
 
     private fun ensureDragSnapshot() {
@@ -2187,6 +2883,8 @@ class EditorViewModel(
             pushUndoSnapshot(current)
             activeDragSnapshotTaken = true
         }
+        hasUnsavedChanges = true
+        _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
     }
 
     private fun pushUndoSnapshot(snapshot: Project) {
@@ -2206,25 +2904,39 @@ class EditorViewModel(
         val current = _uiState.value.project ?: return
         pushUndoSnapshot(current)
         val updated = transform(current)
+        hasUnsavedChanges = true
         _uiState.update { it.copy(project = updated, saveStatus = SaveStatus.SAVING) }
-        persistImmediately(updated)
+        scheduleDebouncedSave(updated)
     }
 
     private fun removeTargetFromSelection(target: SelectionTarget) {
         _uiState.update { it.copy(selectedTargets = it.selectedTargets - target) }
     }
 
-    private fun persistImmediately(project: Project) {
+    /**
+     * Auto-saves automatically a short moment after editing stops, batching rapid edits cleanly.
+     */
+    private fun scheduleDebouncedSave(project: Project, delayMs: Long = AUTOSAVE_DEBOUNCE_MS) {
         if (_uiState.value.isReadOnly) return
         autosaveJob?.cancel()
-        val gen = ++saveGeneration
-        autosaveJob = viewModelScope.launch {
-            val savedOk = withContext(NonCancellable) {
-                runCatching {
-                    projectRepository.saveProject(project)
-                }.isSuccess
+        val gen = saveGeneration.incrementAndGet()
+        hasUnsavedChanges = true
+        autosaveJob = emergencySaveScope.launch {
+            if (delayMs > 0L) {
+                delay(delayMs)
             }
-            if (savedOk && gen == saveGeneration) {
+            val savedOk = withContext(NonCancellable) {
+                persistMutex.withLock {
+                    if (gen < saveGeneration.get()) {
+                        return@withLock false
+                    }
+                    runCatching {
+                        projectRepository.saveProject(project)
+                    }.isSuccess
+                }
+            }
+            if (savedOk && gen == saveGeneration.get()) {
+                hasUnsavedChanges = false
                 _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
             }
         }
@@ -2242,8 +2954,21 @@ class EditorViewModel(
     }
 
     override fun onCleared() {
-        super.onCleared()
+        val pendingProject = _uiState.value.project
+        val shouldPersist = !_uiState.value.isReadOnly &&
+            (hasUnsavedChanges || activeDragSnapshotTaken || _uiState.value.saveStatus == SaveStatus.SAVING)
         autosaveJob?.cancel()
+        if (shouldPersist && pendingProject != null) {
+            val gen = saveGeneration.incrementAndGet()
+            emergencySaveScope.launch {
+                persistMutex.withLock {
+                    if (gen == saveGeneration.get()) {
+                        runCatching { projectRepository.saveProject(pendingProject) }
+                    }
+                }
+            }
+        }
+        super.onCleared()
     }
 
     companion object {

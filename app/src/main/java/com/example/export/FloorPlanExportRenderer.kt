@@ -9,16 +9,22 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import com.example.geometry.GeometryEngine
 import com.example.geometry.ObjectSnapEngine
+import com.example.model.ArchitecturalPalette
+import com.example.model.BoardBackgroundPreset
 import com.example.model.FurnitureCategory
 import com.example.model.FurnitureItem
 import com.example.model.OpeningKind
 import com.example.model.PointMm
 import com.example.model.Project
+import com.example.model.ProjectSettings
 import com.example.model.UnitSystem
 import com.example.model.Wall
 import com.example.model.WallOpening
+import com.example.ui.theme.BoardBackgroundEngine
 import java.io.OutputStream
 import java.util.Locale
 import kotlin.math.PI
@@ -40,10 +46,12 @@ data class ScaleBarSpec(
 
 private data class ExportThemeColors(
     val background: Int,
+    val backgroundArgbLong: Long,
     val sheetBorder: Int,
     val minorGrid: Int,
     val majorGrid: Int,
     val wallOverride: Int?,
+    val defaultWallFallback: Int?,
     val roomFillOverride: Int?,
     val roomStroke: Int,
     val roomText: Int,
@@ -60,7 +68,8 @@ private data class ExportThemeColors(
     val scaleBarDark: Int,
     val scaleBarLight: Int,
     val isTransparent: Boolean,
-    val isBlueprint: Boolean
+    val isBlueprint: Boolean,
+    val isDarkBoard: Boolean
 )
 
 /**
@@ -339,7 +348,7 @@ object FloorPlanExportRenderer {
         physicalPageWidthMm: Double?
     ) {
         val metrics = computeLayoutMetrics(project, options, canvasWidth, canvasHeight, physicalPageWidthMm)
-        val theme = resolveThemeColors(options.backgroundStyle)
+        val theme = resolveThemeColors(options.backgroundStyle, project.settings)
         val unit = min(canvasWidth, canvasHeight) / 1000f // normalized typographic & stroke scale factor
 
         // 1. Background
@@ -419,14 +428,59 @@ object FloorPlanExportRenderer {
         }
     }
 
-    private fun resolveThemeColors(style: ExportBackgroundStyle): ExportThemeColors {
+    private fun resolveThemeColors(style: ExportBackgroundStyle, settings: ProjectSettings): ExportThemeColors {
         return when (style) {
+            ExportBackgroundStyle.BOARD -> {
+                val board = BoardBackgroundEngine.resolveCanvasColors(settings)
+                val bgArgb = settings.resolvedBoardBackgroundArgb()
+                val isDark = BoardBackgroundEngine.isDarkBackground(bgArgb)
+                val isBp = settings.boardBackgroundPreset == BoardBackgroundPreset.BLUEPRINT
+                val titleBg = if (isDark) {
+                    BoardBackgroundEngine.blendArgb(bgArgb, 0xFF000000L, 0.22).toInt()
+                } else {
+                    BoardBackgroundEngine.blendArgb(bgArgb, 0xFFFFFFFFL, 0.45).toInt()
+                }
+                val dimPillBg = if (isDark) {
+                    BoardBackgroundEngine.blendArgb(bgArgb, 0xFF000000L, 0.28).toInt()
+                } else {
+                    BoardBackgroundEngine.blendArgb(bgArgb, 0xFFFFFFFFL, 0.78).toInt()
+                }
+                ExportThemeColors(
+                    background = bgArgb.toInt(),
+                    backgroundArgbLong = bgArgb,
+                    sheetBorder = board.roomLabelText.toArgb(),
+                    minorGrid = board.gridMinor.toArgb(),
+                    majorGrid = board.gridMajor.toArgb(),
+                    wallOverride = null,
+                    defaultWallFallback = if (isDark) board.defaultWallOnCanvas.toArgb() else null,
+                    roomFillOverride = null,
+                    roomStroke = board.roomAreaText.toArgb(),
+                    roomText = board.roomLabelText.toArgb(),
+                    dimensionColor = board.selectionAccent.toArgb(),
+                    dimensionPillBg = dimPillBg,
+                    dimensionPillBorder = board.gridMajor.toArgb(),
+                    openingColor = board.windowAccent.toArgb(),
+                    furnitureStrokeOverride = null,
+                    furnitureFillAlpha = (ArchitecturalPalette.DEFAULT_FURNITURE_FILL_OPACITY * 255f).roundToInt(),
+                    textPrimary = board.roomLabelText.toArgb(),
+                    textSecondary = board.roomAreaText.toArgb(),
+                    titleBlockBg = titleBg,
+                    titleBlockBorder = board.roomLabelText.toArgb(),
+                    scaleBarDark = board.scaleBarColor.toArgb(),
+                    scaleBarLight = bgArgb.toInt(),
+                    isTransparent = false,
+                    isBlueprint = isBp,
+                    isDarkBoard = isDark
+                )
+            }
             ExportBackgroundStyle.WHITE -> ExportThemeColors(
                 background = Color.WHITE,
+                backgroundArgbLong = 0xFFFFFFFFL,
                 sheetBorder = Color.rgb(15, 46, 43),
                 minorGrid = Color.rgb(216, 232, 229),
                 majorGrid = Color.rgb(197, 221, 217),
                 wallOverride = null,
+                defaultWallFallback = null,
                 roomFillOverride = null,
                 roomStroke = Color.argb(120, 15, 46, 43),
                 roomText = Color.rgb(15, 46, 43),
@@ -443,14 +497,17 @@ object FloorPlanExportRenderer {
                 scaleBarDark = Color.rgb(15, 46, 43),
                 scaleBarLight = Color.WHITE,
                 isTransparent = false,
-                isBlueprint = false
+                isBlueprint = false,
+                isDarkBoard = false
             )
             ExportBackgroundStyle.TRANSPARENT -> ExportThemeColors(
                 background = Color.TRANSPARENT,
+                backgroundArgbLong = 0xFFFFFFFFL,
                 sheetBorder = Color.argb(180, 15, 46, 43),
                 minorGrid = Color.argb(56, 76, 104, 100),
                 majorGrid = Color.argb(104, 15, 46, 43),
                 wallOverride = null,
+                defaultWallFallback = null,
                 roomFillOverride = null,
                 roomStroke = Color.argb(130, 15, 46, 43),
                 roomText = Color.rgb(15, 46, 43),
@@ -467,14 +524,17 @@ object FloorPlanExportRenderer {
                 scaleBarDark = Color.rgb(15, 46, 43),
                 scaleBarLight = Color.argb(228, 255, 255, 255),
                 isTransparent = true,
-                isBlueprint = false
+                isBlueprint = false,
+                isDarkBoard = false
             )
             ExportBackgroundStyle.BLUEPRINT -> ExportThemeColors(
                 background = Color.rgb(10, 42, 84),
+                backgroundArgbLong = 0xFF0A2A54L,
                 sheetBorder = Color.argb(220, 219, 238, 255),
                 minorGrid = Color.argb(38, 125, 190, 255),
                 majorGrid = Color.argb(82, 168, 216, 255),
                 wallOverride = Color.rgb(245, 250, 255),
+                defaultWallFallback = Color.rgb(245, 250, 255),
                 roomFillOverride = Color.argb(34, 125, 211, 252),
                 roomStroke = Color.argb(120, 186, 230, 253),
                 roomText = Color.rgb(240, 249, 255),
@@ -491,7 +551,8 @@ object FloorPlanExportRenderer {
                 scaleBarDark = Color.rgb(240, 249, 255),
                 scaleBarLight = Color.rgb(10, 42, 84),
                 isTransparent = false,
-                isBlueprint = true
+                isBlueprint = true,
+                isDarkBoard = true
             )
         }
     }
@@ -586,11 +647,32 @@ object FloorPlanExportRenderer {
             }
             path.close()
 
-            fillPaint.color = theme.roomFillOverride ?: room.colorArgb.toInt()
+            val effectiveRoomFill = theme.roomFillOverride ?: room.colorArgb.toInt()
+            fillPaint.color = effectiveRoomFill
             canvas.drawPath(path, fillPaint)
             canvas.drawPath(path, strokePaint)
 
             if (options.showRoomNamesAndAreas) {
+                val effectiveFillLong = effectiveRoomFill.toLong() and 0xFFFFFFFFL
+                val fillOpacity = ArchitecturalPalette.opacityOf(effectiveFillLong)
+                val adaptiveRoomText = BoardBackgroundEngine.readableTextOverFill(
+                    fillColorArgb = effectiveFillLong,
+                    fillAlpha = fillOpacity,
+                    boardBgColor = ComposeColor(theme.backgroundArgbLong),
+                    defaultTextColor = ComposeColor(theme.roomText)
+                ).toArgb()
+                titlePaint.color = adaptiveRoomText
+                val compositedRoomBg = BoardBackgroundEngine.blendArgb(
+                    theme.backgroundArgbLong,
+                    ArchitecturalPalette.opaqueOf(effectiveFillLong),
+                    fillOpacity.toDouble()
+                )
+                areaPaint.color = if (BoardBackgroundEngine.isDarkBackground(compositedRoomBg)) {
+                    Color.argb(214, 226, 242, 240)
+                } else {
+                    Color.argb(214, 48, 72, 68)
+                }
+
                 val center = GeometryEngine.polygonVisualCenterMm(room.polygonMm)
                 val cx = toCanvasX(center.x, m)
                 val cy = toCanvasY(center.y, m)
@@ -634,10 +716,21 @@ object FloorPlanExportRenderer {
             val d = (item.depthMm * m.scaleUnitsPerMm).toFloat()
             if (w < 2f || d < 2f) return@forEach
 
-            val baseColor = theme.furnitureStrokeOverride ?: item.colorArgb.toInt()
+            val baseColor = when {
+                theme.furnitureStrokeOverride != null -> theme.furnitureStrokeOverride
+                theme.isDarkBoard && item.colorArgb == ArchitecturalPalette.WALL_SLATE ->
+                    theme.defaultWallFallback ?: item.colorArgb.toInt()
+                else -> item.colorArgb.toInt()
+            }
             val r = Color.red(baseColor)
             val g = Color.green(baseColor)
             val b = Color.blue(baseColor)
+            val effectiveFillOpacity = item.fillOpacity.coerceIn(0.05f, 1f)
+            val effectiveFillAlpha = if (theme.furnitureStrokeOverride != null) {
+                theme.furnitureFillAlpha
+            } else {
+                (effectiveFillOpacity * 255f).roundToInt().coerceIn(13, 255)
+            }
 
             canvas.save()
             canvas.translate(cx, cy)
@@ -646,7 +739,7 @@ object FloorPlanExportRenderer {
             val rect = RectF(-w / 2f, -d / 2f, w / 2f, d / 2f)
             val corner = min(w, d) * 0.08f
 
-            fillPaint.color = Color.argb(theme.furnitureFillAlpha, r, g, b)
+            fillPaint.color = Color.argb(effectiveFillAlpha, r, g, b)
             canvas.drawRoundRect(rect, corner, corner, fillPaint)
 
             strokePaint.color = baseColor
@@ -659,6 +752,19 @@ object FloorPlanExportRenderer {
 
             val minDim = min(w, d)
             if (minDim >= max(16f, 24f * unit)) {
+                val labelColorInt = BoardBackgroundEngine.readableTextOverFill(
+                    fillColorArgb = baseColor.toLong() and 0xFFFFFFFFL,
+                    fillAlpha = effectiveFillAlpha / 255f,
+                    boardBgColor = ComposeColor(theme.backgroundArgbLong),
+                    defaultTextColor = ComposeColor(theme.textPrimary)
+                ).toArgb()
+                namePaint.color = labelColorInt
+                dimPaint.color = Color.argb(
+                    210,
+                    Color.red(labelColorInt),
+                    Color.green(labelColorInt),
+                    Color.blue(labelColorInt)
+                )
                 namePaint.textSize = (minDim * 0.22f).coerceIn(max(7f, 10f * unit), max(11f, 16f * unit))
                 canvas.drawText(item.name, 0f, -1f * unit, namePaint)
                 if (minDim >= max(24f, 38f * unit)) {
@@ -705,11 +811,20 @@ object FloorPlanExportRenderer {
                 canvas.drawCircle(-w * 0.25f, hd + r * 0.55f, r, paint)
                 canvas.drawCircle(w * 0.25f, hd + r * 0.55f, r, paint)
             }
+            FurnitureCategory.CHAIR -> {
+                val backY = -hd + d * 0.24f
+                canvas.drawLine(-hw, backY, hw, backY, paint)
+                canvas.drawRect(-hw * 0.78f, backY + d * 0.08f, hw * 0.78f, hd * 0.82f, paint)
+            }
             FurnitureCategory.KITCHEN_UNIT -> {
                 val bR = min(w, d) * 0.13f
                 canvas.drawCircle(-w * 0.25f, -d * 0.15f, bR, paint)
                 canvas.drawCircle(-w * 0.25f, d * 0.15f, bR, paint)
                 canvas.drawRect(w * 0.06f, -d * 0.34f, w * 0.42f, d * 0.34f, paint)
+            }
+            FurnitureCategory.WALL_CABINET -> {
+                canvas.drawLine(0f, -hd, 0f, hd, paint)
+                canvas.drawRect(-hw * 0.82f, -hd * 0.72f, hw * 0.82f, hd * 0.72f, paint)
             }
             FurnitureCategory.TOILET -> {
                 val tankBottom = -hd + d * 0.3f
@@ -760,7 +875,12 @@ object FloorPlanExportRenderer {
             val ty = (wall.endMm.y - wall.startMm.y) / len
             val strokePx = max(2.2f, (wall.thicknessMm * m.scaleUnitsPerMm).toFloat())
 
-            wallPaint.color = theme.wallOverride ?: wall.colorArgb.toInt()
+            wallPaint.color = when {
+                theme.wallOverride != null -> theme.wallOverride
+                theme.defaultWallFallback != null && wall.colorArgb == ArchitecturalPalette.WALL_SLATE ->
+                    theme.defaultWallFallback
+                else -> wall.colorArgb.toInt()
+            }
             wallPaint.strokeWidth = strokePx
 
             val hosted = openingsByWall[wall.id].orEmpty()
@@ -855,12 +975,25 @@ object FloorPlanExportRenderer {
             val ny = geom.normalY.toFloat()
 
             // Jamb end-caps
-            jambPaint.color = theme.wallOverride ?: wall.colorArgb.toInt()
+            val resolvedWallColor = when {
+                theme.wallOverride != null -> theme.wallOverride
+                theme.defaultWallFallback != null && wall.colorArgb == ArchitecturalPalette.WALL_SLATE ->
+                    theme.defaultWallFallback
+                else -> wall.colorArgb.toInt()
+            }
+            val resolvedOpeningColor = when {
+                theme.wallOverride != null && opening.colorArgb == null -> theme.openingColor
+                opening.colorArgb != null -> opening.colorArgb.toInt()
+                else -> theme.openingColor
+            }
+            jambPaint.color = resolvedWallColor
             jambPaint.strokeWidth = max(1.4f, 2.2f * unit)
             canvas.drawLine(sx - nx * halfThickPx, sy - ny * halfThickPx, sx + nx * halfThickPx, sy + ny * halfThickPx, jambPaint)
             canvas.drawLine(ex - nx * halfThickPx, ey - ny * halfThickPx, ex + nx * halfThickPx, ey + ny * halfThickPx, jambPaint)
 
             if (opening.kind == OpeningKind.DOOR) {
+                leafPaint.color = resolvedOpeningColor
+                arcPaint.color = resolvedOpeningColor
                 val hx = toCanvasX(geom.hingeMm.x, m)
                 val hy = toCanvasY(geom.hingeMm.y, m)
                 val lx = toCanvasX(geom.latchMm.x, m)
@@ -882,6 +1015,7 @@ object FloorPlanExportRenderer {
                 }
             } else {
                 // Window: crisp thin double glazing lines
+                glazingPaint.color = resolvedOpeningColor
                 val gapOff = max(1.6f, halfThickPx * 0.38f)
                 canvas.drawLine(sx + nx * gapOff, sy + ny * gapOff, ex + nx * gapOff, ey + ny * gapOff, glazingPaint)
                 canvas.drawLine(sx - nx * gapOff, sy - ny * gapOff, ex - nx * gapOff, ey - ny * gapOff, glazingPaint)
@@ -979,7 +1113,11 @@ object FloorPlanExportRenderer {
             val lenPx = hypot((ex - sx).toDouble(), (ey - sy).toDouble()).toFloat()
             if (lenPx < 2f) return@forEach
 
-            val col = if (theme.isBlueprint) theme.dimensionColor else dim.colorArgb.toInt()
+            val col = when {
+                theme.wallOverride != null -> theme.dimensionColor
+                theme.isDarkBoard && dim.colorArgb == ArchitecturalPalette.WALL_SLATE -> theme.dimensionColor
+                else -> dim.colorArgb.toInt()
+            }
             linePaint.color = col
             textPaint.color = col
 
@@ -1031,7 +1169,12 @@ object FloorPlanExportRenderer {
                 val y = toCanvasY(pt.y, m)
                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            paint.color = if (theme.isBlueprint) Color.rgb(253, 224, 71) else note.colorArgb.toInt()
+            paint.color = when {
+                theme.wallOverride != null -> Color.rgb(253, 224, 71)
+                theme.isDarkBoard && note.colorArgb == ArchitecturalPalette.WALL_SLATE ->
+                    theme.defaultWallFallback ?: Color.WHITE
+                else -> note.colorArgb.toInt()
+            }
             paint.strokeWidth = max(1.2f, (note.baseWidthMm * m.scaleUnitsPerMm).toFloat().coerceAtMost(6f * unit))
             canvas.drawPath(path, paint)
         }
@@ -1056,7 +1199,11 @@ object FloorPlanExportRenderer {
         project.labels.forEach { label ->
             val x = toCanvasX(label.positionMm.x, m)
             val y = toCanvasY(label.positionMm.y, m)
-            paint.color = if (theme.isBlueprint) theme.textPrimary else label.colorArgb.toInt()
+            paint.color = when {
+                theme.wallOverride != null -> theme.textPrimary
+                theme.isDarkBoard && label.colorArgb == ArchitecturalPalette.WALL_SLATE -> theme.textPrimary
+                else -> label.colorArgb.toInt()
+            }
             val tw = paint.measureText(label.text)
             val padH = max(4f, 7f * unit)
             val padV = max(2f, 4f * unit)

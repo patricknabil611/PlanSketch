@@ -25,13 +25,16 @@ import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OfflinePin
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -58,6 +61,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun AuthScreen(
     authManager: GoogleAuthManager,
+    allowAutoSignIn: Boolean = true,
+    onContinueAsGuest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -66,8 +71,9 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Attempt silent returning-user sign-in once when the auth screen first mounts
-    LaunchedEffect(Unit) {
+    // Attempt silent returning-user sign-in once when appropriate (skipped after explicit sign-out)
+    LaunchedEffect(allowAutoSignIn) {
+        if (!allowAutoSignIn) return@LaunchedEffect
         val activity = context.findActivity() ?: return@LaunchedEffect
         isLoading = true
         authManager.attemptAutoSignIn(activity)
@@ -105,7 +111,7 @@ fun AuthScreen(
 
                     Column(
                         modifier = Modifier.padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -149,11 +155,11 @@ fun AuthScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             AuthHighlightRow(
                                 icon = Icons.Outlined.OfflinePin,
-                                text = "Offline-first drafting — every stroke saves locally first"
+                                text = "Automatic offline-first saving on your device"
                             )
                             AuthHighlightRow(
                                 icon = Icons.Outlined.CloudSync,
-                                text = "Automatic Cloud Firestore sync with per-object conflict merge"
+                                text = "Sync across devices with conflict-copy protection"
                             )
                             AuthHighlightRow(
                                 icon = Icons.Outlined.Group,
@@ -176,7 +182,7 @@ fun AuthScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
 
                         Button(
                             onClick = {
@@ -221,6 +227,57 @@ fun AuthScreen(
                                 Text(
                                     text = stringResource(R.string.auth_google_button),
                                     style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onContinueAsGuest,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("continue_as_guest_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = stringResource(R.string.auth_continue_as_guest),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_guest_data_note")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(top = 1.dp)
+                                        .size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.guest_data_loss_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

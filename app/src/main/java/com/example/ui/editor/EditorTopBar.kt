@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -100,22 +101,31 @@ fun EditorTopBar(
     onRecenterView: () -> Unit,
     onOpenExport: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBoardBackground: () -> Unit = {},
     onCycleTheme: () -> Unit,
     onOpenHints: () -> Unit,
+    isLocalOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showShareExportMenu by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
 
-    val effectiveSyncState = if (saveStatus == SaveStatus.SAVING && syncStatus == SyncIndicatorState.SYNCED) {
-        SyncIndicatorState.SYNCING
-    } else {
-        syncStatus
+    val effectiveSyncState = when {
+        isLocalOnly -> SyncIndicatorState.SAVED_ON_DEVICE
+        saveStatus == SaveStatus.SAVING && syncStatus == SyncIndicatorState.SYNCED -> SyncIndicatorState.SYNCING
+        else -> syncStatus
     }
     val syncDotColor = when (effectiveSyncState) {
         SyncIndicatorState.SYNCED -> MaterialTheme.colorScheme.primary
         SyncIndicatorState.SYNCING -> MaterialTheme.colorScheme.tertiary
-        SyncIndicatorState.OFFLINE -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        SyncIndicatorState.SAVED_ON_DEVICE -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f)
+        SyncIndicatorState.SYNC_FAILED -> MaterialTheme.colorScheme.error
+    }
+    val statusText = when (effectiveSyncState) {
+        SyncIndicatorState.SAVED_ON_DEVICE -> stringResource(R.string.sync_saved_on_device)
+        SyncIndicatorState.SYNCING -> stringResource(R.string.sync_syncing)
+        SyncIndicatorState.SYNCED -> stringResource(R.string.sync_synced)
+        SyncIndicatorState.SYNC_FAILED -> stringResource(R.string.sync_failed)
     }
     val roomsText = if (roomCount == 1) "1 room" else "$roomCount rooms"
 
@@ -147,13 +157,17 @@ fun EditorTopBar(
                     )
                 }
 
-                // Project name + room count & total area (tapping opens Room Summary)
+                // Project name + live save/sync status & room/area summary
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClickLabel = stringResource(R.string.cd_summary_panel)) {
-                            onOpenSummary()
+                            if (effectiveSyncState == SyncIndicatorState.SYNC_FAILED) {
+                                onTriggerSync()
+                            } else {
+                                onOpenSummary()
+                            }
                         }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                         .testTag("editor_title_summary_area")
@@ -187,7 +201,8 @@ fun EditorTopBar(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.testTag("editor_save_sync_status")
                     ) {
                         Box(
                             modifier = Modifier
@@ -196,20 +211,32 @@ fun EditorTopBar(
                                 .background(syncDotColor)
                         )
                         Text(
-                            text = "$roomsText · $totalAreaLabel",
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (effectiveSyncState == SyncIndicatorState.SYNC_FAILED) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "· $roomsText · $totalAreaLabel",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Undo / Redo (hidden for read-only viewers)
+                // Undo / Redo (hidden for read-only viewers; works in both 2D and 3D)
                 if (!isReadOnly) {
-                    val undoEnabled = canUndo && !is3DMode
-                    val redoEnabled = canRedo && !is3DMode
+                    val undoEnabled = canUndo
+                    val redoEnabled = canRedo
                     IconButton(
                         onClick = onUndo,
                         enabled = undoEnabled,
@@ -384,6 +411,18 @@ fun EditorTopBar(
                             },
                             modifier = Modifier.testTag("editor_history_button")
                         )
+
+                        if (!isReadOnly && !is3DMode) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_board_background)) },
+                                leadingIcon = { Icon(Icons.Outlined.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    onOpenBoardBackground()
+                                },
+                                modifier = Modifier.testTag("editor_board_background_button")
+                            )
+                        }
 
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.settings_title_project)) },

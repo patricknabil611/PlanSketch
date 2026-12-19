@@ -19,9 +19,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,14 +44,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,9 +66,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.geometry.GeometryEngine
+import com.example.geometry.ObjectSnapEngine
+import com.example.geometry.RectMm
 import com.example.model.EditorTool
 import com.example.model.OpeningKind
 import com.example.model.PointMm
+import com.example.model.Project
 import com.example.model.SelectionTarget
 import com.example.model.ViewportCamera
 import com.example.ui.common.PlanHaptic
@@ -117,12 +128,18 @@ fun EditorScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         viewModel.flushSave()
     }
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.flushSave()
+        }
+    }
 
     BackHandler(enabled = !state.showSettingsScreen && !state.showExportScreen) {
         when {
+            state.showDrawingColorPicker -> viewModel.setShowDrawingColorPicker(false)
+            state.showBoardBackgroundPicker -> viewModel.setShowBoardBackgroundPicker(false)
             state.editingTarget != null -> viewModel.dismissEditDialog()
-            state.longPressMenu != null -> viewModel.dismissLongPressMenu()
-            state.pendingMoveTarget != null -> viewModel.cancelPendingMove()
+            state.showOptionsPanel -> viewModel.closeOptionsPanel()
             state.is3DMode -> viewModel.set3DMode(false)
             state.showVersionHistory -> viewModel.setShowVersionHistory(false)
             state.showFurnitureLibrary -> viewModel.setShowFurnitureLibrary(false)
@@ -243,7 +260,8 @@ fun EditorScreen(
             onBack = { viewModel.setShowSettingsScreen(false) },
             onStartCalibration = if (state.isReadOnly) null else viewModel::startCalibrationFromSettings,
             onSaveAsGlobalDefaults = viewModel::saveProjectSettingsAsGlobalDefaults,
-            onLoadGlobalDefaults = if (state.isReadOnly) null else viewModel::resetProjectSettingsToGlobalDefaults
+            onLoadGlobalDefaults = if (state.isReadOnly) null else viewModel::resetProjectSettingsToGlobalDefaults,
+            onApplyDefaultHeightsToExisting = if (state.isReadOnly) null else viewModel::applyDefaultHeightsToExisting
         )
         return
     }
@@ -264,41 +282,64 @@ fun EditorScreen(
     val isSelectionLocked = remember(project, state.selectedTargets) {
         viewModel.isSelectionFullyLocked(project, state.selectedTargets)
     }
-    val isCanvasEmpty = remember(
-        project.walls.size,
-        project.rooms.size,
-        project.furniture.size,
-        project.freehandNotes.size,
-        project.labels.size,
-        project.dimensions.size
-    ) {
-        project.walls.isEmpty() &&
-            project.rooms.isEmpty() &&
-            project.furniture.isEmpty() &&
-            project.freehandNotes.isEmpty() &&
-            project.labels.isEmpty() &&
-            project.dimensions.isEmpty()
-    }
 
-    val selectedSingleRoom = remember(project.rooms, state.selectedTargets) {
-        if (state.selectedTargets.size == 1) {
-            val target = state.selectedTargets.first()
-            if (target is SelectionTarget.RoomTarget) {
-                project.rooms.firstOrNull { it.id == target.roomId }
-            } else null
-        } else null
+    val isOptionsPanelOpen = state.showOptionsPanel &&
+        state.selectedTargets.isNotEmpty() &&
+        !state.isReadOnly
+
+    val density = LocalDensity.current
+    var optionsPanelHeightPx by remember { mutableIntStateOf(0) }
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+
+    // Automatically pan the 2D camera upward whenever the selected element is hidden behind
+    // the compact options panel (or behind the keyboard + options panel).
+    LaunchedEffect(
+        isOptionsPanelOpen,
+        state.is3DMode,
+        state.selectedTargets,
+        optionsPanelHeightPx,
+        imeBottomPx,
+        navBarBottomPx,
+        canvasSize
+    ) {
+        if (!isOptionsPanelOpen || state.is3DMode) {
+            optionsPanelHeightPx = 0
+            return@LaunchedEffect
+        }
+        if (canvasSize.width <= 1 || canvasSize.height <= 1) return@LaunchedEffect
+        val effectivePanelHeightPx = if (optionsPanelHeightPx > 0) {
+            optionsPanelHeightPx.toFloat()
+        } else {
+            canvasSize.height * 0.20f
+        }
+        val bottomObstructionPx = effectivePanelHeightPx + maxOf(imeBottomPx, navBarBottomPx).toFloat()
+        val topSafePx = with(density) { 64.dp.toPx() }
+        val marginPx = with(density) { 24.dp.toPx() }
+        val adjusted = computeCameraToRevealSelection(
+            project = project,
+            selectedTargets = state.selectedTargets,
+            camera = camera,
+            canvasWidthPx = canvasSize.width.toFloat(),
+            canvasHeightPx = canvasSize.height.toFloat(),
+            bottomObstructedPx = bottomObstructionPx,
+            topSafePx = topSafePx,
+            marginPx = marginPx
+        )
+        if (adjusted != null) {
+            camera = adjusted
+        }
     }
-    val hasNonRoomSelection = state.selectedTargets.isNotEmpty() && selectedSingleRoom == null
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Tablet & landscape phones get docked left tool rail + right contextual side panel
         val isWideLayout = maxWidth >= 720.dp || (maxWidth > maxHeight && maxWidth >= 600.dp)
+        val maxOptionsPanelHeight = maxHeight * 0.20f
         val rightPanelWidth = if (maxWidth >= 840.dp) 336.dp else 280.dp
         val hasDockedRightPanel = isWideLayout && !state.is3DMode && (
             state.showVersionHistory ||
                 state.showFurnitureLibrary ||
-                state.showSummaryPanel ||
-                (!state.isReadOnly && hasNonRoomSelection)
+                state.showSummaryPanel
             )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -313,6 +354,7 @@ fun EditorScreen(
                 is3DMode = state.is3DMode,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
+                isLocalOnly = project.isLocalOnly,
                 themeMode = themeMode,
                 onBack = {
                     haptics(PlanHaptic.TICK)
@@ -346,6 +388,12 @@ fun EditorScreen(
                 },
                 onRecenterView = animateRecenter,
                 onOpenExport = { viewModel.setShowExportScreen(true) },
+                onOpenBoardBackground = {
+                    if (!state.isReadOnly) {
+                        haptics(PlanHaptic.TICK)
+                        viewModel.setShowBoardBackgroundPicker(true)
+                    }
+                },
                 onOpenSettings = { viewModel.setShowSettingsScreen(true) },
                 onCycleTheme = {
                     haptics(PlanHaptic.TICK)
@@ -364,6 +412,7 @@ fun EditorScreen(
                 if (isWideLayout && !state.isReadOnly && !state.is3DMode) {
                     EditorLeftToolRail(
                     activeTool = state.activeTool,
+                    activeDrawColorArgb = state.activeDrawColorArgb,
                     isFurnitureLibraryOpen = state.showFurnitureLibrary,
                     isVersionHistoryOpen = state.showVersionHistory,
                     canUndo = state.canUndo,
@@ -371,6 +420,14 @@ fun EditorScreen(
                     onSelectTool = { tool ->
                         haptics(PlanHaptic.TICK)
                         viewModel.selectTool(tool)
+                    },
+                    onOpenDrawingColorPicker = {
+                        haptics(PlanHaptic.TICK)
+                        viewModel.setShowDrawingColorPicker(true)
+                    },
+                    onOpenBoardBackgroundPicker = {
+                        haptics(PlanHaptic.TICK)
+                        viewModel.setShowBoardBackgroundPicker(true)
                     },
                     onOpenFurnitureLibrary = {
                         haptics(PlanHaptic.TICK)
@@ -404,6 +461,20 @@ fun EditorScreen(
                 if (state.is3DMode) {
                     FloorPlan3DViewer(
                         project = project,
+                        selectedTarget = state.selectedTargets.firstOrNull(),
+                        hideControls = isOptionsPanelOpen,
+                        isReadOnly = state.isReadOnly,
+                        onElementTapped = { target ->
+                            if (!state.isReadOnly) {
+                                haptics(PlanHaptic.TICK)
+                                viewModel.openOptionsPanelForTarget(target)
+                            }
+                        },
+                        onEmptyTapped = {
+                            if (state.showOptionsPanel) {
+                                viewModel.closeOptionsPanel()
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -418,16 +489,16 @@ fun EditorScreen(
                         },
                         isMultiSelectMode = if (state.isReadOnly) false else state.isMultiSelectMode,
                         isReadOnly = state.isReadOnly,
-                        pendingMoveTarget = state.pendingMoveTarget,
+                        activeDrawColorArgb = state.activeDrawColorArgb,
                         activeGuides = state.activeGuides,
                         dimensionAnchorMm = state.dimensionAnchorMm,
                         calibrationPoint1Mm = state.calibrationPoint1Mm,
                         pendingCalibrationPrompt = state.pendingCalibrationPrompt,
                         wallMorphAnimation = state.wallMorphAnimation,
                         scaleBarBottomOffsetDp = when {
-                            isWideLayout && selectedSingleRoom != null -> 160f
-                            !isWideLayout && !state.isReadOnly && selectedSingleRoom != null -> 228f
-                            !isWideLayout && state.isReadOnly && selectedSingleRoom != null -> 156f
+                            isOptionsPanelOpen -> with(density) {
+                                (if (optionsPanelHeightPx > 0) optionsPanelHeightPx.toDp().value else maxOptionsPanelHeight.value) + 16f
+                            }
                             isWideLayout -> 26f
                             state.oneHandedMode && !state.isReadOnly -> 148f
                             else -> 92f
@@ -531,30 +602,17 @@ fun EditorScreen(
                         onDragSelectedGroup = { d -> if (!state.isReadOnly) viewModel.dragSelectedGroup(d) },
                         onEndDrag = viewModel::endDragMutation,
                         onCancelDrag = viewModel::cancelDragMutation,
-                        onLongPressObject = { target, anchorPx ->
+                        onDoubleTapObject = { target, _ ->
                             if (!state.isReadOnly) {
                                 haptics(PlanHaptic.SNAP)
-                                viewModel.openLongPressMenu(target, anchorPx)
+                                viewModel.openOptionsPanelForTarget(target)
                             }
                         },
-                        onCompletePendingMove = {
-                            haptics(PlanHaptic.CONFIRM)
-                            viewModel.completePendingMove()
+                        isOptionsPanelOpen = isOptionsPanelOpen,
+                        onDragDifferentElement = {
+                            viewModel.closeOptionsPanel()
                         },
-                        onCancelPendingMove = viewModel::cancelPendingMove,
                         modifier = Modifier.fillMaxSize()
-                    )
-
-                    EmptyCanvasGuideOverlay(
-                        visible = isCanvasEmpty &&
-                            !state.showFirstLaunchHints &&
-                            !state.isReadOnly &&
-                            state.activeTool != EditorTool.CALIBRATE,
-                        onStartWallTool = {
-                            haptics(PlanHaptic.TICK)
-                            viewModel.selectTool(EditorTool.WALL)
-                        },
-                        modifier = Modifier.align(Alignment.Center)
                     )
                 }
 
@@ -585,18 +643,16 @@ fun EditorScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 74.dp)
 
-                if (!state.is3DMode) {
+                val showing2DModePill = !state.is3DMode && !state.showFirstLaunchHints && (
+                    state.activeTool == EditorTool.CALIBRATE ||
+                        (state.activeTool == EditorTool.DIMENSION && state.dimensionAnchorMm != null) ||
+                        state.activeTool == EditorTool.DOOR ||
+                        state.activeTool == EditorTool.WINDOW
+                    )
+
+                if (showing2DModePill) {
                     when {
-                        state.pendingMoveTarget != null -> {
-                            ActiveModeInstructionPill(
-                                text = "Move mode: Drag to reposition · Release to drop",
-                                actionLabel = "Cancel",
-                                isAccentWarm = true,
-                                onAction = viewModel::cancelPendingMove,
-                                modifier = modeTopPadding
-                            )
-                        }
-                        state.activeTool == EditorTool.CALIBRATE && !state.showFirstLaunchHints -> {
+                        state.activeTool == EditorTool.CALIBRATE -> {
                             ActiveModeInstructionPill(
                                 text = if (state.calibrationPoint1Mm == null) {
                                     "Calibrate: Tap 1st reference point"
@@ -609,7 +665,7 @@ fun EditorScreen(
                                 modifier = modeTopPadding
                             )
                         }
-                        state.activeTool == EditorTool.DIMENSION && state.dimensionAnchorMm != null && !state.showFirstLaunchHints -> {
+                        state.activeTool == EditorTool.DIMENSION && state.dimensionAnchorMm != null -> {
                             ActiveModeInstructionPill(
                                 text = "Measure: Tap 2nd point to place length",
                                 actionLabel = "Clear",
@@ -618,7 +674,7 @@ fun EditorScreen(
                                 modifier = modeTopPadding
                             )
                         }
-                        state.activeTool == EditorTool.DOOR && !state.showFirstLaunchHints -> {
+                        state.activeTool == EditorTool.DOOR -> {
                             ActiveModeInstructionPill(
                                 text = "Door: Tap any wall to place, then drag to slide",
                                 actionLabel = "Done",
@@ -627,7 +683,7 @@ fun EditorScreen(
                                 modifier = modeTopPadding
                             )
                         }
-                        state.activeTool == EditorTool.WINDOW && !state.showFirstLaunchHints -> {
+                        state.activeTool == EditorTool.WINDOW -> {
                             ActiveModeInstructionPill(
                                 text = "Window: Tap any wall to place, then drag to slide",
                                 actionLabel = "Done",
@@ -636,145 +692,144 @@ fun EditorScreen(
                                 modifier = modeTopPadding
                             )
                         }
-                        else -> {
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = state.infoBannerMessage != null && !state.showFirstLaunchHints,
-                                enter = fadeIn() + slideInVertically { -it / 3 },
-                                exit = fadeOut() + slideOutVertically { -it / 3 },
-                                modifier = modeTopPadding
+                    }
+                } else {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.infoBannerMessage != null && (state.is3DMode || !state.showFirstLaunchHints),
+                        enter = fadeIn() + slideInVertically { -it / 3 },
+                        exit = fadeOut() + slideOutVertically { -it / 3 },
+                        modifier = modeTopPadding
+                    ) {
+                        state.infoBannerMessage?.let { msg ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
+                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                shadowElevation = 4.dp
                             ) {
-                                state.infoBannerMessage?.let { msg ->
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
-                                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                                        shadowElevation = 4.dp
-                                    ) {
-                                        Text(
-                                            text = msg,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
                             }
                         }
                     }
                 }
 
                 // Bottom overlays:
-                // - Editors on phone: toast + non-room inspector / SelectActionBar / one-handed bar / FloatingBottomToolbar + RoomDimensionBottomPanel UNDER toolbar
-                // - Editors on tablet: toast + SelectActionBar + RoomDimensionBottomPanel (tools on left rail, non-room inspector on right panel)
-                // - Read-only viewers: RoomDimensionBottomPanel only when a room is selected (hidden when nothing is selected)
-                if (!state.is3DMode) {
+                // - When compact options panel is open (in 2D or 3D): hide main toolbar / 3D deck and show the single <=20% height panel above keyboard/nav bar.
+                // - Otherwise in 2D: show normal editor toolbar (on phone) and WallUndoToastBanner.
+                if (!state.is3DMode || isOptionsPanelOpen) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .let {
-                                if (isWideLayout) it.navigationBarsPadding().padding(bottom = 12.dp) else it
+                            .let { base ->
+                                when {
+                                    isOptionsPanelOpen -> base.imePadding().navigationBarsPadding()
+                                    isWideLayout -> base.navigationBarsPadding().padding(bottom = 12.dp)
+                                    else -> base
+                                }
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (!state.isReadOnly) {
-                            WallUndoToastBanner(
-                                conversion = state.activeWallUndoConversion,
-                                onUndoToFreehand = { conv ->
-                                    haptics(PlanHaptic.TICK)
-                                    viewModel.restoreWallAsFreehandNote(conv)
-                                },
-                                onDismiss = viewModel::dismissWallUndoToast
-                            )
-
-                            if (!isWideLayout) {
-                                AnimatedVisibility(
-                                    visible = hasNonRoomSelection,
-                                    enter = slideInVertically(
-                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                    ) { it / 2 } + fadeIn(),
-                                    exit = slideOutVertically { it / 2 } + fadeOut()
-                                ) {
-                                    SelectionInspectorCard(
-                                        project = project,
-                                        selectedTargets = state.selectedTargets,
-                                        isSelectionLocked = isSelectionLocked,
-                                        onUpdateWall = { id, n, l, t, c ->
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.updateWallProperties(id, n, l, t, c)
-                                        },
-                                        onUpdateOpening = { id, w, h, s ->
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.updateOpeningProperties(id, w, h, s)
-                                        },
-                                        onFlipDoorSwing = { id ->
-                                            haptics(PlanHaptic.TICK)
-                                            viewModel.flipDoorSwingSide(id)
-                                        },
-                                        onFlipDoorHinge = { id ->
-                                            haptics(PlanHaptic.TICK)
-                                            viewModel.flipDoorHingeSide(id)
-                                        },
-                                        onUpdateFurniture = { id, n, w, d, r, c ->
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.updateFurnitureProperties(id, n, w, d, r, c)
-                                        },
-                                        onRotateFurnitureBy = { id, deg ->
-                                            haptics(PlanHaptic.TICK)
-                                            viewModel.rotateFurnitureBy(id, deg)
-                                        },
-                                        onUpdateRoom = { id, n, c ->
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.updateRoomProperties(id, n, c)
-                                        },
-                                        onUpdateLabel = { id, t, c ->
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.updateLabelProperties(id, t, c)
-                                        },
-                                        onUpdateDimensionColor = viewModel::updateDimensionColor,
-                                        onToggleLock = {
-                                            haptics(PlanHaptic.TICK)
-                                            viewModel.toggleLockSelected()
-                                        },
-                                        onDuplicateSelected = {
-                                            haptics(PlanHaptic.CONFIRM)
-                                            viewModel.duplicateSelected()
-                                        },
-                                        onAlignSelected = {
-                                            haptics(PlanHaptic.SNAP)
-                                            viewModel.alignSelected(it)
-                                        },
-                                        onDistributeSelected = {
-                                            haptics(PlanHaptic.SNAP)
-                                            viewModel.distributeSelected(it)
-                                        },
-                                        onDeleteSelected = {
-                                            haptics(PlanHaptic.WARNING)
-                                            viewModel.deleteSelectedItems()
-                                        },
-                                        onClose = viewModel::clearSelection,
-                                        isSidePanel = false
-                                    )
-                                }
+                            if (!state.is3DMode && !isOptionsPanelOpen) {
+                                WallUndoToastBanner(
+                                    conversion = state.activeWallUndoConversion,
+                                    onUndoToFreehand = { conv ->
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.restoreWallAsFreehandNote(conv)
+                                    },
+                                    onDismiss = viewModel::dismissWallUndoToast
+                                )
                             }
 
-                            if ((state.activeTool == EditorTool.SELECT || state.selectedTargets.isNotEmpty()) &&
-                                (selectedSingleRoom == null || state.isMultiSelectMode)
+                            AnimatedVisibility(
+                                visible = isOptionsPanelOpen,
+                                enter = slideInVertically(
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                ) { it / 2 } + fadeIn(),
+                                exit = slideOutVertically { it / 2 } + fadeOut()
                             ) {
-                                SelectActionBar(
-                                    selectedCount = state.selectedTargets.size,
+                                CompactElementOptionsPanel(
+                                    project = project,
+                                    selectedTargets = state.selectedTargets,
                                     isMultiSelectMode = state.isMultiSelectMode,
                                     isSelectionLocked = isSelectionLocked,
                                     hasClipboard = state.hasClipboard,
-                                    onEdit = state.singleSelection?.let { single ->
-                                        {
-                                            haptics(PlanHaptic.TICK)
-                                            viewModel.openEditForTarget(single)
-                                        }
+                                    maxHeight = maxOptionsPanelHeight,
+                                    isWideLayout = isWideLayout,
+                                    onUpdateWall = { id, n, l, t, c, h, updH ->
+                                        val err = viewModel.updateWallProperties(id, n, l, t, c, h, updH)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
                                     },
-                                    onToggleMultiSelect = {
+                                    onUpdateOpening = { id, w, h, s, c, updC ->
+                                        val err = viewModel.updateOpeningProperties(id, w, h, s, c, updC)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    onFlipDoorSwing = { id ->
                                         haptics(PlanHaptic.TICK)
-                                        viewModel.toggleMultiSelectMode()
+                                        viewModel.flipDoorSwingSide(id)
+                                    },
+                                    onFlipDoorHinge = { id ->
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.flipDoorHingeSide(id)
+                                    },
+                                    onUpdateFurniture = { id, n, w, d, r, c, h, e, op ->
+                                        val err = viewModel.updateFurnitureProperties(id, n, w, d, r, c, h, e, op)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    onRotateFurnitureBy = { id, deg ->
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.rotateFurnitureBy(id, deg)
+                                    },
+                                    onUpdateRoom = { id, n, c, ceil ->
+                                        val err = viewModel.updateRoomProperties(id, n, c, ceil)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    onResizeRoomDimension = { id, axis, input ->
+                                        val resized = viewModel.resizeRoomDimension(id, axis, input)
+                                        if (resized) haptics(PlanHaptic.CONFIRM)
+                                        resized
+                                    },
+                                    onUpdateLabel = { id, t, c, h, e ->
+                                        val err = viewModel.updateLabelProperties(id, t, c, h, e)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    onUpdateDimension = { id, c, h, e ->
+                                        val err = viewModel.updateDimensionProperties(id, c, h, e)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    onUpdateFreehand = { id, h, e, c ->
+                                        val err = viewModel.updateFreehandProperties(id, h, e, c)
+                                        if (err == null) haptics(PlanHaptic.CONFIRM) else haptics(PlanHaptic.WARNING)
+                                        err
+                                    },
+                                    recentColors = state.recentColors,
+                                    onRecolorSelected = { color, opacity ->
+                                        haptics(PlanHaptic.CONFIRM)
+                                        viewModel.recolorSelectedTargets(color, opacity)
+                                    },
+                                    onApplyColorToAllOfType = { target, color, opacity ->
+                                        haptics(PlanHaptic.CONFIRM)
+                                        viewModel.applyColorToAllOfType(target, color, opacity)
+                                    },
+                                    onResetSelectedColors = {
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.resetSelectedColorsToDefault()
+                                    },
+                                    onDuplicate = {
+                                        haptics(PlanHaptic.CONFIRM)
+                                        viewModel.duplicateSelected()
                                     },
                                     onCopy = {
                                         haptics(PlanHaptic.TICK)
@@ -784,30 +839,37 @@ fun EditorScreen(
                                         haptics(PlanHaptic.CONFIRM)
                                         viewModel.pasteClipboard()
                                     },
-                                    onDuplicate = {
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.duplicateSelected()
+                                    onToggleMultiSelect = {
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.toggleMultiSelectMode()
                                     },
                                     onToggleLock = {
                                         haptics(PlanHaptic.TICK)
                                         viewModel.toggleLockSelected()
                                     },
-                                    onAlign = {
+                                    onAlignSelected = {
                                         haptics(PlanHaptic.SNAP)
                                         viewModel.alignSelected(it)
                                     },
-                                    onDistribute = {
+                                    onDistributeSelected = {
                                         haptics(PlanHaptic.SNAP)
                                         viewModel.distributeSelected(it)
                                     },
                                     onDelete = {
                                         haptics(PlanHaptic.WARNING)
                                         viewModel.deleteSelectedItems()
+                                    },
+                                    onClose = {
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.closeOptionsPanel()
+                                    },
+                                    modifier = Modifier.onSizeChanged { measured ->
+                                        optionsPanelHeightPx = measured.height
                                     }
                                 )
                             }
 
-                            if (!isWideLayout) {
+                            if (!state.is3DMode && !isWideLayout && !isOptionsPanelOpen) {
                                 if (state.oneHandedMode && state.selectedTargets.isEmpty()) {
                                     PhoneOneHandedQuickBar(
                                         handedness = state.handednessMode,
@@ -831,12 +893,21 @@ fun EditorScreen(
 
                                 FloatingBottomToolbar(
                                     activeTool = state.activeTool,
+                                    activeDrawColorArgb = state.activeDrawColorArgb,
                                     isFurnitureLibraryOpen = state.showFurnitureLibrary,
                                     syncStatus = syncStatus,
                                     themeMode = themeMode,
                                     onSelectTool = { tool ->
                                         haptics(PlanHaptic.TICK)
                                         viewModel.selectTool(tool)
+                                    },
+                                    onOpenDrawingColorPicker = {
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.setShowDrawingColorPicker(true)
+                                    },
+                                    onOpenBoardBackgroundPicker = {
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.setShowBoardBackgroundPicker(true)
                                     },
                                     onOpenFurnitureLibrary = {
                                         haptics(PlanHaptic.TICK)
@@ -862,71 +933,11 @@ fun EditorScreen(
                                     },
                                     onOpenHints = viewModel::openFirstLaunchHints,
                                     onTriggerSync = viewModel::triggerSync,
-                                    onLongPressHaptic = { haptics(PlanHaptic.SNAP) },
-                                    includeNavigationBarsPadding = selectedSingleRoom == null
+                                    onDoubleTapHaptic = { haptics(PlanHaptic.SNAP) },
+                                    includeNavigationBarsPadding = true
                                 )
                             }
                         }
-
-                        // Phase 3: Room bottom panel sits directly under the floating toolbar when a room is selected;
-                        // hidden completely when nothing is selected so the canvas gets the full space.
-                        AnimatedVisibility(
-                            visible = selectedSingleRoom != null,
-                            enter = slideInVertically(
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                            ) { it / 2 } + fadeIn(),
-                            exit = slideOutVertically { it / 2 } + fadeOut()
-                        ) {
-                            selectedSingleRoom?.let { room ->
-                                RoomDimensionBottomPanel(
-                                    room = room,
-                                    settings = project.settings,
-                                    isReadOnly = state.isReadOnly,
-                                    isWideLayout = isWideLayout,
-                                    onResizeDimension = { axis, input ->
-                                        val resized = viewModel.resizeRoomDimension(room.id, axis, input)
-                                        if (resized) haptics(PlanHaptic.CONFIRM)
-                                        resized
-                                    },
-                                    onUpdateRoomStyle = { name, color ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateRoomProperties(room.id, name, color)
-                                    },
-                                    onToggleLock = {
-                                        haptics(PlanHaptic.TICK)
-                                        viewModel.toggleLockSelected()
-                                    },
-                                    onDelete = {
-                                        haptics(PlanHaptic.WARNING)
-                                        viewModel.deleteSelectedItems()
-                                    },
-                                    onClose = viewModel::clearSelection
-                                )
-                            }
-                        }
-                    }
-
-                    // 500ms Long-Press Floating Menu next to Wall, Door, or Window
-                    state.longPressMenu?.let { lpMenu ->
-                        ObjectLongPressMenu(
-                            menuState = lpMenu,
-                            project = project,
-                            canvasSize = canvasSize,
-                            onEdit = {
-                                haptics(PlanHaptic.TICK)
-                                viewModel.openEditForTarget(lpMenu.target)
-                            },
-                            onMove = {
-                                haptics(PlanHaptic.TICK)
-                                viewModel.startMoveFromLongPress(lpMenu.target)
-                            },
-                            onDelete = {
-                                haptics(PlanHaptic.WARNING)
-                                viewModel.deleteTarget(lpMenu.target)
-                            },
-                            onDismiss = viewModel::dismissLongPressMenu,
-                            modifier = Modifier.fillMaxSize()
-                        )
                     }
                 }
             }
@@ -971,6 +982,11 @@ fun EditorScreen(
                             state.showFurnitureLibrary -> {
                                 FurnitureLibraryContent(
                                     settings = project.settings,
+                                    selectedTab = state.selectedFurnitureTab,
+                                    onSelectTab = { tab ->
+                                        haptics(PlanHaptic.TICK)
+                                        viewModel.selectFurnitureLibraryTab(tab)
+                                    },
                                     isDockedSidePanel = true,
                                     onSelectCategory = { category ->
                                         haptics(PlanHaptic.CONFIRM)
@@ -992,69 +1008,6 @@ fun EditorScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                            state.selectedTargets.isNotEmpty() && !state.isReadOnly -> {
-                                SelectionInspectorCard(
-                                    project = project,
-                                    selectedTargets = state.selectedTargets,
-                                    isSelectionLocked = isSelectionLocked,
-                                    onUpdateWall = { id, n, l, t, c ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateWallProperties(id, n, l, t, c)
-                                    },
-                                    onUpdateOpening = { id, w, h, s ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateOpeningProperties(id, w, h, s)
-                                    },
-                                    onFlipDoorSwing = { id ->
-                                        haptics(PlanHaptic.TICK)
-                                        viewModel.flipDoorSwingSide(id)
-                                    },
-                                    onFlipDoorHinge = { id ->
-                                        haptics(PlanHaptic.TICK)
-                                        viewModel.flipDoorHingeSide(id)
-                                    },
-                                    onUpdateFurniture = { id, n, w, d, r, c ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateFurnitureProperties(id, n, w, d, r, c)
-                                    },
-                                    onRotateFurnitureBy = { id, deg ->
-                                        haptics(PlanHaptic.TICK)
-                                        viewModel.rotateFurnitureBy(id, deg)
-                                    },
-                                    onUpdateRoom = { id, n, c ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateRoomProperties(id, n, c)
-                                    },
-                                    onUpdateLabel = { id, t, c ->
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.updateLabelProperties(id, t, c)
-                                    },
-                                    onUpdateDimensionColor = viewModel::updateDimensionColor,
-                                    onToggleLock = {
-                                        haptics(PlanHaptic.TICK)
-                                        viewModel.toggleLockSelected()
-                                    },
-                                    onDuplicateSelected = {
-                                        haptics(PlanHaptic.CONFIRM)
-                                        viewModel.duplicateSelected()
-                                    },
-                                    onAlignSelected = {
-                                        haptics(PlanHaptic.SNAP)
-                                        viewModel.alignSelected(it)
-                                    },
-                                    onDistributeSelected = {
-                                        haptics(PlanHaptic.SNAP)
-                                        viewModel.distributeSelected(it)
-                                    },
-                                    onDeleteSelected = {
-                                        haptics(PlanHaptic.WARNING)
-                                        viewModel.deleteSelectedItems()
-                                    },
-                                    onClose = viewModel::clearSelection,
-                                    isSidePanel = true,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
                         }
                     }
                 }
@@ -1066,6 +1019,11 @@ fun EditorScreen(
         if (!isWideLayout && state.showFurnitureLibrary) {
             FurnitureLibrarySheet(
                 settings = project.settings,
+                selectedTab = state.selectedFurnitureTab,
+                onSelectTab = { tab ->
+                    haptics(PlanHaptic.TICK)
+                    viewModel.selectFurnitureLibraryTab(tab)
+                },
                 onSelectCategory = { category ->
                     haptics(PlanHaptic.CONFIRM)
                     viewModel.placeFurniture(category, PointMm(camera.centerMmX, camera.centerMmY))
@@ -1098,10 +1056,42 @@ fun EditorScreen(
         }
     }
 
+    if (state.showDrawingColorPicker && !state.isReadOnly) {
+        DrawingColorPickerDialog(
+            activeDrawColorArgb = state.activeDrawColorArgb,
+            recentColors = state.recentColors,
+            currentBoardPreset = project.settings.boardBackgroundPreset,
+            currentBoardColorArgb = project.settings.boardBackgroundColorArgb,
+            onSelectDrawColor = { color ->
+                haptics(PlanHaptic.TICK)
+                viewModel.setActiveDrawColor(color)
+            },
+            onOpenBoardBackgroundPicker = {
+                haptics(PlanHaptic.TICK)
+                viewModel.setShowBoardBackgroundPicker(true)
+            },
+            onDismiss = { viewModel.setShowDrawingColorPicker(false) }
+        )
+    }
+
+    if (state.showBoardBackgroundPicker && !state.isReadOnly) {
+        BoardBackgroundPickerDialog(
+            currentPreset = project.settings.boardBackgroundPreset,
+            currentCustomColorArgb = project.settings.boardBackgroundColorArgb,
+            onSelectBackground = { preset, customColor ->
+                haptics(PlanHaptic.CONFIRM)
+                viewModel.setBoardBackground(preset, customColor)
+            },
+            onDismiss = { viewModel.setShowBoardBackgroundPicker(false) }
+        )
+    }
+
     state.pendingRoomPrompt?.let { pending ->
         RoomCreationDialog(
             pending = pending,
             settings = project.settings,
+            initialColorArgb = state.activeDrawColorArgb,
+            recentColors = state.recentColors,
             onDismiss = viewModel::dismissRoomPrompt,
             onConfirm = { name, color ->
                 haptics(PlanHaptic.CONFIRM)
@@ -1112,6 +1102,8 @@ fun EditorScreen(
 
     if (state.pendingLabelPrompt != null) {
         LabelCreationDialog(
+            initialColorArgb = state.activeDrawColorArgb,
+            recentColors = state.recentColors,
             onDismiss = viewModel::dismissLabelPrompt,
             onConfirm = { text, color ->
                 haptics(PlanHaptic.CONFIRM)
@@ -1132,7 +1124,7 @@ fun EditorScreen(
         )
     }
 
-    // Focused Edit Dialog opened from Long-Press Menu or Select Edit button
+    // Focused Edit Dialog opened from element options
     state.editingTarget?.let { target ->
         when (target) {
             is SelectionTarget.WallTarget -> {
@@ -1200,3 +1192,104 @@ fun EditorScreen(
         }
     }
 }
+
+internal fun computeSelectionWorldBoundsMm(
+    project: Project,
+    selectedTargets: Set<SelectionTarget>
+): RectMm? {
+    var minX = Double.POSITIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+
+    fun includePoint(x: Double, y: Double, pad: Double = 0.0) {
+        if (x - pad < minX) minX = x - pad
+        if (x + pad > maxX) maxX = x + pad
+        if (y - pad < minY) minY = y - pad
+        if (y + pad > maxY) maxY = y + pad
+    }
+
+    val wallsById = project.walls.associateBy { it.id }
+
+    for (target in selectedTargets) {
+        when (target) {
+            is SelectionTarget.WallTarget -> {
+                val w = wallsById[target.wallId] ?: continue
+                val pad = w.thicknessMm * 0.5
+                includePoint(w.startMm.x, w.startMm.y, pad)
+                includePoint(w.endMm.x, w.endMm.y, pad)
+            }
+            is SelectionTarget.OpeningTarget -> {
+                val op = project.openings.firstOrNull { it.id == target.openingId } ?: continue
+                val host = wallsById[op.wallId] ?: continue
+                val geom = ObjectSnapEngine.openingWorldGeometry(op, host) ?: continue
+                val pad = maxOf(host.thicknessMm * 0.5, 120.0)
+                includePoint(geom.startMm.x, geom.startMm.y, pad)
+                includePoint(geom.endMm.x, geom.endMm.y, pad)
+                includePoint(geom.openLeafTipMm.x, geom.openLeafTipMm.y, pad)
+            }
+            is SelectionTarget.FurnitureTarget -> {
+                val item = project.furniture.firstOrNull { it.id == target.furnitureId } ?: continue
+                ObjectSnapEngine.furnitureCornersMm(item).forEach { corner ->
+                    includePoint(corner.x, corner.y)
+                }
+            }
+            is SelectionTarget.RoomTarget -> {
+                val room = project.rooms.firstOrNull { it.id == target.roomId } ?: continue
+                room.polygonMm.forEach { pt -> includePoint(pt.x, pt.y) }
+            }
+            is SelectionTarget.LabelTarget -> {
+                val lbl = project.labels.firstOrNull { it.id == target.labelId } ?: continue
+                includePoint(lbl.positionMm.x, lbl.positionMm.y, pad = 200.0)
+            }
+            is SelectionTarget.DimensionTarget -> {
+                val dim = project.dimensions.firstOrNull { it.id == target.dimensionId } ?: continue
+                includePoint(dim.startMm.x, dim.startMm.y, pad = 120.0)
+                includePoint(dim.endMm.x, dim.endMm.y, pad = 120.0)
+            }
+            is SelectionTarget.NoteTarget -> {
+                val note = project.freehandNotes.firstOrNull { it.id == target.noteId } ?: continue
+                note.pointsMm.forEach { pt -> includePoint(pt.x, pt.y, pad = 80.0) }
+            }
+        }
+    }
+
+    if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) return null
+    return RectMm(minX, minY, maxX, maxY)
+}
+
+internal fun computeCameraToRevealSelection(
+    project: Project,
+    selectedTargets: Set<SelectionTarget>,
+    camera: ViewportCamera,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    bottomObstructedPx: Float,
+    topSafePx: Float,
+    marginPx: Float
+): ViewportCamera? {
+    if (canvasWidthPx <= 1f || canvasHeightPx <= 1f || selectedTargets.isEmpty()) return null
+    val bounds = computeSelectionWorldBoundsMm(project, selectedTargets) ?: return null
+
+    val topLeftPx = camera.worldToScreen(PointMm(bounds.minX, bounds.minY), canvasWidthPx, canvasHeightPx)
+    val bottomRightPx = camera.worldToScreen(PointMm(bounds.maxX, bounds.maxY), canvasWidthPx, canvasHeightPx)
+    val elemMinY = minOf(topLeftPx.y, bottomRightPx.y)
+    val elemMaxY = maxOf(topLeftPx.y, bottomRightPx.y)
+
+    val visibleTopPx = topSafePx + marginPx
+    val visibleBottomPx = (canvasHeightPx - bottomObstructedPx - marginPx).coerceAtLeast(visibleTopPx + 1f)
+
+    if (elemMaxY <= visibleBottomPx) return null
+
+    val elemHeightPx = elemMaxY - elemMinY
+    val availableHeightPx = visibleBottomPx - visibleTopPx
+    val shiftUpPx = if (elemHeightPx <= availableHeightPx) {
+        elemMaxY - visibleBottomPx
+    } else {
+        ((elemMinY + elemMaxY) * 0.5f) - ((visibleTopPx + visibleBottomPx) * 0.5f)
+    }.coerceAtLeast(0f)
+
+    if (shiftUpPx <= 1f) return null
+    return camera.copy(centerMmY = camera.centerMmY + camera.pxToMm(shiftUpPx))
+}
+

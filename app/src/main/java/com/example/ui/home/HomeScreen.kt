@@ -6,10 +6,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,33 +31,32 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BrightnessAuto
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Draw
-import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -90,6 +87,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,10 +97,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -112,16 +106,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.geometry.GeometryEngine
-import com.example.model.ArchitecturalPalette
 import com.example.model.AuthUserInfo
 import com.example.model.CollaboratorRole
+import com.example.model.PlansViewMode
 import com.example.model.Project
 import com.example.model.SyncIndicatorState
 import com.example.model.ThemeMode
 import com.example.model.TrashedProject
-import com.example.model.ViewportCamera
-import com.example.ui.common.CollaboratorAvatarStack
 import com.example.ui.common.MemberAvatarCircle
 import com.example.ui.common.PlanHaptic
 import com.example.ui.common.PlanSketchSegmentedRow
@@ -130,13 +121,11 @@ import com.example.ui.common.TealBlueprintBanner
 import com.example.ui.common.rememberPlanHaptics
 import com.example.ui.export.ExportScreen
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LocalDraftingCanvasColors
 import com.example.ui.theme.LocalPlanSketchColors
 import com.example.ui.theme.planSketchInputColors
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
-import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -145,25 +134,44 @@ fun HomeScreen(
     onOpenProject: (String) -> Unit,
     onOpenShare: (String) -> Unit,
     onOpenSettings: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onRequestSignIn: () -> Unit = {}
 ) {
     val myProjects by viewModel.myProjects.collectAsStateWithLifecycle()
     val sharedProjects by viewModel.sharedProjects.collectAsStateWithLifecycle()
+    val filteredMyProjects by viewModel.filteredMyProjects.collectAsStateWithLifecycle()
+    val filteredSharedProjects by viewModel.filteredSharedProjects.collectAsStateWithLifecycle()
     val trashedProjects by viewModel.trashedProjects.collectAsStateWithLifecycle()
     val activeUser by viewModel.activeUser.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val lastSyncError by viewModel.lastSyncError.collectAsStateWithLifecycle()
+    val conflictNotice by viewModel.conflictNotice.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
+    val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     val haptics = rememberPlanHaptics(enabled = hapticsEnabled)
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    LaunchedEffect(conflictNotice) {
+        val message = conflictNotice
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Long
+            )
+            viewModel.consumeConflictNotice()
+        }
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = My plans, 1 = Shared with me, 2 = Trash
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Project?>(null) }
+    var deleteConfirmTarget by remember { mutableStateOf<Project?>(null) }
     var permanentDeleteTarget by remember { mutableStateOf<TrashedProject?>(null) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var exportTarget by remember { mutableStateOf<Project?>(null) }
@@ -202,6 +210,11 @@ fun HomeScreen(
                         syncStatus = syncStatus,
                         activeUser = activeUser,
                         themeMode = themeMode,
+                        viewMode = viewMode,
+                        onToggleViewMode = {
+                            haptics(PlanHaptic.TICK)
+                            viewModel.toggleViewMode()
+                        },
                         onTriggerSync = viewModel::triggerSync,
                         onToggleTrash = {
                             haptics(PlanHaptic.TICK)
@@ -212,7 +225,8 @@ fun HomeScreen(
                             viewModel.cycleThemeMode()
                         },
                         onOpenSettings = onOpenSettings,
-                        onSignOut = onSignOut
+                        onSignOut = onSignOut,
+                        onRequestSignIn = onRequestSignIn
                     )
 
                     if (!useNavRail && selectedTab != 2) {
@@ -233,19 +247,77 @@ fun HomeScreen(
                                 haptics(PlanHaptic.TICK)
                                 selectedTab = idx
                             },
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                         )
                     } else if (useNavRail) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
+                    if (selectedTab != 2) {
+                        val hasAnyInActiveTab = if (selectedTab == 0) myProjects.isNotEmpty() else sharedProjects.isNotEmpty()
+                        if (hasAnyInActiveTab || searchQuery.isNotBlank()) {
+                            PlansSearchAndSortBar(
+                                searchQuery = searchQuery,
+                                sortOrder = sortOrder,
+                                onSearchQueryChange = viewModel::setSearchQuery,
+                                onSelectSortOrder = { order ->
+                                    haptics(PlanHaptic.TICK)
+                                    viewModel.setSortOrder(order)
+                                },
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (activeUser == null && selectedTab != 2) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("home_guest_mode_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.guest_banner_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        haptics(PlanHaptic.TICK)
+                                        onRequestSignIn()
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("guest_banner_sign_in_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.guest_sign_in_cta),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     lastSyncError?.takeIf { it.isNotBlank() }?.let { errMsg ->
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
                                 .testTag("home_sync_error_banner")
                         ) {
                             Row(
@@ -391,8 +463,10 @@ fun HomeScreen(
                 ) { tab ->
                     when (tab) {
                         0, 1 -> {
-                            val displayedProjects = if (tab == 0) myProjects else sharedProjects
-                            if (displayedProjects.isEmpty()) {
+                            val rawProjects = if (tab == 0) myProjects else sharedProjects
+                            val displayedProjects = if (tab == 0) filteredMyProjects else filteredSharedProjects
+
+                            if (rawProjects.isEmpty()) {
                                 if (tab == 0) {
                                     EmptyProjectsState(
                                         onCreateClick = {
@@ -402,52 +476,102 @@ fun HomeScreen(
                                     )
                                 } else {
                                     EmptySharedProjectsState(
-                                        userEmail = activeUser?.email.orEmpty()
+                                        userEmail = activeUser?.email.orEmpty(),
+                                        isGuest = activeUser == null,
+                                        onRequestSignIn = onRequestSignIn
                                     )
                                 }
+                            } else if (displayedProjects.isEmpty()) {
+                                SearchNoResultsState(
+                                    query = searchQuery.trim(),
+                                    onClearSearch = { viewModel.setSearchQuery("") }
+                                )
                             } else {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 310.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(
-                                        start = 20.dp,
-                                        end = 20.dp,
-                                        top = 12.dp,
-                                        bottom = 24.dp
-                                    ),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    items(displayedProjects, key = { it.id }) { project ->
-                                        val role = activeUser?.let { u -> project.roleFor(u.uid, u.emailLower) }
-                                            ?: CollaboratorRole.OWNER
-                                        ProjectCard(
-                                            project = project,
-                                            userRole = role,
-                                            onClick = { onOpenProject(project.id) },
-                                            onShare = { onOpenShare(project.id) },
-                                            onExport = { exportTarget = project },
-                                            onRename = { renameTarget = project },
-                                            onDuplicate = {
-                                                haptics(PlanHaptic.CONFIRM)
-                                                viewModel.duplicateProject(project.id)
-                                            },
-                                            onMoveToTrash = {
-                                                haptics(PlanHaptic.WARNING)
-                                                viewModel.moveToTrash(project.id)
-                                                coroutineScope.launch {
-                                                    val res = snackbarHostState.showSnackbar(
-                                                        message = context.getString(R.string.home_trash_moved_snackbar, project.name),
-                                                        actionLabel = context.getString(R.string.action_undo),
-                                                        duration = SnackbarDuration.Short
-                                                    )
-                                                    if (res == SnackbarResult.ActionPerformed) {
-                                                        haptics(PlanHaptic.CONFIRM)
-                                                        viewModel.restoreFromTrash(project.id)
-                                                    }
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    val gridColumns = when {
+                                        maxWidth < 600.dp -> 2
+                                        maxWidth < 840.dp -> 3
+                                        maxWidth < 1200.dp -> 4
+                                        else -> 5
+                                    }
+                                    if (viewMode == PlansViewMode.GRID) {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(gridColumns),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("plans_grid_view"),
+                                            contentPadding = PaddingValues(
+                                                start = 12.dp,
+                                                end = 12.dp,
+                                                top = 6.dp,
+                                                bottom = 16.dp
+                                            ),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            items(displayedProjects, key = { it.id }) { project ->
+                                                val role = if (project.isLocalOnly) {
+                                                    CollaboratorRole.OWNER
+                                                } else {
+                                                    activeUser?.let { u -> project.roleFor(u.uid, u.emailLower) }
+                                                        ?: CollaboratorRole.OWNER
                                                 }
+                                                val isShared = project.isSharedPlan(activeUser?.uid)
+                                                PlanGridCard(
+                                                    project = project,
+                                                    userRole = role,
+                                                    isShared = isShared,
+                                                    showLocalOnlyBadge = project.isLocalOnly && activeUser != null,
+                                                    onOpen = { onOpenProject(project.id) },
+                                                    onRename = { renameTarget = project },
+                                                    onDuplicate = {
+                                                        haptics(PlanHaptic.CONFIRM)
+                                                        viewModel.duplicateProject(project.id)
+                                                    },
+                                                    onShare = { onOpenShare(project.id) },
+                                                    onExport = { exportTarget = project },
+                                                    onRequestDelete = { deleteConfirmTarget = project }
+                                                )
                                             }
-                                        )
+                                        }
+                                    } else {
+                                        LazyColumn(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("plans_list_view"),
+                                            contentPadding = PaddingValues(
+                                                start = 12.dp,
+                                                end = 12.dp,
+                                                top = 6.dp,
+                                                bottom = 16.dp
+                                            ),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(displayedProjects, key = { it.id }) { project ->
+                                                val role = if (project.isLocalOnly) {
+                                                    CollaboratorRole.OWNER
+                                                } else {
+                                                    activeUser?.let { u -> project.roleFor(u.uid, u.emailLower) }
+                                                        ?: CollaboratorRole.OWNER
+                                                }
+                                                val isShared = project.isSharedPlan(activeUser?.uid)
+                                                PlanListRow(
+                                                    project = project,
+                                                    userRole = role,
+                                                    isShared = isShared,
+                                                    showLocalOnlyBadge = project.isLocalOnly && activeUser != null,
+                                                    onOpen = { onOpenProject(project.id) },
+                                                    onRename = { renameTarget = project },
+                                                    onDuplicate = {
+                                                        haptics(PlanHaptic.CONFIRM)
+                                                        viewModel.duplicateProject(project.id)
+                                                    },
+                                                    onShare = { onOpenShare(project.id) },
+                                                    onExport = { exportTarget = project },
+                                                    onRequestDelete = { deleteConfirmTarget = project }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -498,6 +622,65 @@ fun HomeScreen(
         )
     }
 
+    deleteConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmTarget = null },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = { Text(stringResource(R.string.home_delete_confirm_title)) },
+            text = {
+                Text(
+                    text = if (activeUser != null && !target.isLocalOnly) {
+                        stringResource(R.string.home_delete_confirm_body_synced, target.name)
+                    } else {
+                        stringResource(R.string.home_delete_confirm_body, target.name)
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteConfirmTarget = null
+                        haptics(PlanHaptic.WARNING)
+                        viewModel.moveToTrash(target.id)
+                        coroutineScope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = context.getString(R.string.home_trash_moved_snackbar, target.name),
+                                actionLabel = context.getString(R.string.action_undo),
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                haptics(PlanHaptic.CONFIRM)
+                                viewModel.restoreFromTrash(target.id)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_delete_plan_button")
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteConfirmTarget = null },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+            modifier = Modifier.testTag("delete_plan_confirm_dialog")
+        )
+    }
+
     permanentDeleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { permanentDeleteTarget = null },
@@ -515,6 +698,7 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         haptics(PlanHaptic.WARNING)
+                        PlanThumbnailCache.invalidateProject(context, target.project.id)
                         viewModel.permanentlyDelete(target.project.id)
                         permanentDeleteTarget = null
                     },
@@ -558,6 +742,7 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         haptics(PlanHaptic.WARNING)
+                        trashedProjects.forEach { PlanThumbnailCache.invalidateProject(context, it.project.id) }
                         viewModel.emptyTrash()
                         showEmptyTrashConfirm = false
                     },
@@ -601,31 +786,31 @@ private fun HomeBottomNewPlanBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Button(
                 onClick = onClick,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 elevation = ButtonDefaults.buttonElevation(
-                    defaultElevation = 4.dp,
+                    defaultElevation = 3.dp,
                     pressedElevation = 1.dp
                 ),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
+                    .heightIn(min = 52.dp)
                     .minimumInteractiveComponentSize()
                     .testTag("fab_new_project")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(21.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -703,15 +888,15 @@ private fun TrashProjectsSection(
         Surface(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -739,16 +924,16 @@ private fun TrashProjectsSection(
         }
 
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 310.dp),
+            columns = GridCells.Adaptive(minSize = 280.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = 16.dp,
+                end = 16.dp,
                 top = 4.dp,
-                bottom = 36.dp
+                bottom = 32.dp
             ),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(trashedProjects, key = { it.project.id }) { item ->
                 TrashedProjectCard(
@@ -774,7 +959,7 @@ private fun TrashedProjectCard(
     }
 
     Card(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -786,21 +971,22 @@ private fun TrashedProjectCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(142.dp)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .height(118.dp)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
             ) {
-                FloorPlanThumbnail(
+                PlanThumbnailPreview(
                     project = project,
+                    compact = false,
                     modifier = Modifier.fillMaxSize()
                 )
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
+                        .padding(6.dp)
                 ) {
                     Text(
                         text = "$daysRemaining ${if (daysRemaining == 1) "day" else "days"} left",
@@ -808,14 +994,14 @@ private fun TrashedProjectCard(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = project.name,
@@ -835,12 +1021,12 @@ private fun TrashedProjectCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(top = 4.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilledTonalButton(
                         onClick = onRestore,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
@@ -852,7 +1038,7 @@ private fun TrashedProjectCard(
                     }
                     OutlinedButton(
                         onClick = onDeleteForever,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
                         modifier = Modifier
@@ -872,9 +1058,7 @@ private fun TrashedProjectCard(
 }
 
 /**
- * Phase 4 Home Header:
- * "My plans" title with Sync status directly under it,
- * Trash and Settings buttons cleanly aligned at the top (plus compact account avatar menu).
+ * Top bar: "My plans" title + Sync status pill, plus Grid/List toggle, Trash, Settings, and Account menu.
  */
 @Composable
 private fun HomeTopHeader(
@@ -883,11 +1067,14 @@ private fun HomeTopHeader(
     syncStatus: SyncIndicatorState,
     activeUser: AuthUserInfo?,
     themeMode: ThemeMode,
+    viewMode: PlansViewMode,
+    onToggleViewMode: () -> Unit,
     onTriggerSync: () -> Unit,
     onToggleTrash: () -> Unit,
     onCycleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onRequestSignIn: () -> Unit = {}
 ) {
     var accountMenuExpanded by remember { mutableStateOf(false) }
 
@@ -899,7 +1086,7 @@ private fun HomeTopHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isTrashActive) {
@@ -915,12 +1102,12 @@ private fun HomeTopHeader(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = if (isTrashActive) {
@@ -928,7 +1115,7 @@ private fun HomeTopHeader(
                     } else {
                         stringResource(R.string.home_title_my_plans)
                     },
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
@@ -943,9 +1130,42 @@ private fun HomeTopHeader(
                     )
                 } else {
                     SyncStatusPill(
-                        status = syncStatus,
-                        onClick = onTriggerSync
+                        status = if (activeUser == null) SyncIndicatorState.SAVED_ON_DEVICE else syncStatus,
+                        onClick = if (activeUser != null) onTriggerSync else null
                     )
+                }
+            }
+
+            // Grid / List toggle button in top bar
+            if (!isTrashActive) {
+                IconButton(
+                    onClick = onToggleViewMode,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("toggle_view_mode_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LocalPlanSketchColors.current.segmentedBackground)
+                    ) {
+                        Icon(
+                            imageVector = if (viewMode == PlansViewMode.GRID) {
+                                Icons.AutoMirrored.Outlined.ViewList
+                            } else {
+                                Icons.Outlined.GridView
+                            },
+                            contentDescription = if (viewMode == PlansViewMode.GRID) {
+                                stringResource(R.string.cd_switch_to_list_view)
+                            } else {
+                                stringResource(R.string.cd_switch_to_grid_view)
+                            },
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -959,8 +1179,8 @@ private fun HomeTopHeader(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (isTrashActive) MaterialTheme.colorScheme.primary
                             else LocalPlanSketchColors.current.segmentedBackground
@@ -986,7 +1206,7 @@ private fun HomeTopHeader(
                             } else {
                                 MaterialTheme.colorScheme.onBackground
                             },
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1002,21 +1222,21 @@ private fun HomeTopHeader(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(LocalPlanSketchColors.current.segmentedBackground)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Settings,
                         contentDescription = stringResource(R.string.cd_canvas_settings),
                         tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            // Compact Google account avatar menu (theme toggle + sign out)
-            activeUser?.let { user ->
+            // Compact Google account avatar menu or Guest sign-in menu
+            if (activeUser != null) {
                 Box {
                     IconButton(
                         onClick = { accountMenuExpanded = true },
@@ -1025,9 +1245,9 @@ private fun HomeTopHeader(
                             .testTag("account_avatar_button")
                     ) {
                         MemberAvatarCircle(
-                            displayName = user.displayName,
-                            email = user.email,
-                            size = 36.dp
+                            displayName = activeUser.displayName,
+                            email = activeUser.email,
+                            size = 34.dp
                         )
                     }
                     DropdownMenu(
@@ -1040,14 +1260,14 @@ private fun HomeTopHeader(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = user.displayName,
+                                text = activeUser.displayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = user.email,
+                                text = activeUser.email,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1099,7 +1319,102 @@ private fun HomeTopHeader(
                             onClick = {
                                 accountMenuExpanded = false
                                 onSignOut()
-                            }
+                            },
+                            modifier = Modifier.testTag("account_menu_sign_out_button")
+                        )
+                    }
+                }
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { accountMenuExpanded = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("guest_account_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonOutline,
+                                contentDescription = stringResource(R.string.cd_account_menu),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = accountMenuExpanded,
+                        onDismissRequest = { accountMenuExpanded = false },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "Guest mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(R.string.sync_saved_on_device),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    when (themeMode) {
+                                        ThemeMode.LIGHT -> "Theme: Light"
+                                        ThemeMode.DARK -> "Theme: Dark"
+                                        ThemeMode.SYSTEM -> "Theme: System"
+                                    }
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = when (themeMode) {
+                                        ThemeMode.LIGHT -> Icons.Outlined.LightMode
+                                        ThemeMode.DARK -> Icons.Outlined.DarkMode
+                                        ThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                accountMenuExpanded = false
+                                onCycleTheme()
+                            },
+                            modifier = Modifier.testTag("theme_toggle_button")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.auth_google_button),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Login,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                accountMenuExpanded = false
+                                onRequestSignIn()
+                            },
+                            modifier = Modifier.testTag("guest_menu_sign_in_button")
                         )
                     }
                 }
@@ -1179,7 +1494,9 @@ private fun EmptyProjectsState(
 
 @Composable
 private fun EmptySharedProjectsState(
-    userEmail: String
+    userEmail: String,
+    isGuest: Boolean = false,
+    onRequestSignIn: () -> Unit = {}
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -1217,17 +1534,36 @@ private fun EmptySharedProjectsState(
                     }
                 }
                 Text(
-                    text = stringResource(R.string.home_shared_empty_title),
+                    text = if (isGuest) {
+                        stringResource(R.string.share_requires_signin_title)
+                    } else {
+                        stringResource(R.string.home_shared_empty_title)
+                    },
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
                 )
                 Text(
-                    text = stringResource(R.string.home_shared_empty_body),
+                    text = if (isGuest) {
+                        stringResource(R.string.share_requires_signin_body)
+                    } else {
+                        stringResource(R.string.home_shared_empty_body)
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-                if (userEmail.isNotBlank()) {
+                if (isGuest) {
+                    Button(
+                        onClick = onRequestSignIn,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("shared_tab_sign_in_button")
+                    ) {
+                        Text(stringResource(R.string.auth_google_button))
+                    }
+                } else if (userEmail.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = LocalPlanSketchColors.current.inputBackground,
@@ -1242,354 +1578,6 @@ private fun EmptySharedProjectsState(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ProjectCard(
-    project: Project,
-    userRole: CollaboratorRole,
-    onClick: () -> Unit,
-    onShare: () -> Unit,
-    onExport: () -> Unit,
-    onRename: () -> Unit,
-    onDuplicate: () -> Unit,
-    onMoveToTrash: () -> Unit
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    val totalAreaSqM = remember(project.rooms) {
-        project.rooms.sumOf { GeometryEngine.polygonAreaSqM(it.polygonMm) }
-    }
-    val formattedArea = remember(totalAreaSqM, project.settings.unitSystem, project.settings.dimensionDecimals) {
-        GeometryEngine.formatArea(
-            totalAreaSqM,
-            project.settings.unitSystem,
-            project.settings.dimensionDecimals
-        )
-    }
-    val formattedDate = remember(project.updatedAt) {
-        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(project.updatedAt))
-    }
-    val collaborators = remember(project.memberProfiles, project.pendingRoles, project.ownerEmail, project.ownerName) {
-        project.collaboratorProfiles()
-    }
-    val isEmptyProject = remember(project.walls.size, project.rooms.size, project.freehandNotes.size) {
-        project.walls.isEmpty() && project.rooms.isEmpty() && project.freehandNotes.isEmpty()
-    }
-    val isOwner = userRole == CollaboratorRole.OWNER
-    val canEdit = userRole == CollaboratorRole.OWNER || userRole == CollaboratorRole.EDITOR
-    val roomsLabel = if (project.rooms.size == 1) "1 room" else "${project.rooms.size} rooms"
-
-    Card(
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClickLabel = "Open ${project.name}", onClick = onClick)
-            .testTag("project_card_${project.id}")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Plan thumbnail
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(172.dp)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
-            ) {
-                FloorPlanThumbnail(
-                    project = project,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Empty project shows "Sketch the first wall"
-                if (isEmptyProject) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        border = BorderStroke(1.dp, LocalPlanSketchColors.current.inputBorder),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 12.dp)
-                            .testTag("empty_project_thumbnail_prompt_${project.id}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Draw,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.empty_project_sketch_first_wall),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (!isOwner) {
-                    Surface(
-                        color = if (userRole == CollaboratorRole.EDITOR) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = userRole.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (userRole == CollaboratorRole.EDITOR) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            // Card details: name, room count, area, last edit date, collaborator avatars & menu
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 8.dp, top = 2.dp, bottom = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = project.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = roomsLabel,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "·",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = formattedArea,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Edited $formattedDate",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (collaborators.isNotEmpty()) {
-                            CollaboratorAvatarStack(
-                                profiles = collaborators,
-                                maxVisible = 4,
-                                avatarSize = 24.dp
-                            )
-                        }
-                    }
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("project_menu_${project.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.cd_project_options),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        shape = RoundedCornerShape(20.dp),
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_project_share)) },
-                            leadingIcon = { Icon(Icons.Outlined.GroupAdd, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onShare()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_project_export)) },
-                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onExport()
-                            }
-                        )
-                        if (canEdit) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_project_rename)) },
-                                leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRename()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_project_duplicate)) },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onDuplicate()
-                            }
-                        )
-                        if (isOwner) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(R.string.home_move_to_trash),
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.Delete,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onMoveToTrash()
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloorPlanThumbnail(
-    project: Project,
-    modifier: Modifier = Modifier
-) {
-    val canvasColors = LocalDraftingCanvasColors.current
-
-    Canvas(
-        modifier = modifier.background(canvasColors.canvasBackground)
-    ) {
-        val w = size.width
-        val h = size.height
-        val step = 28f
-        var gx = step
-        while (gx < w) {
-            drawLine(canvasColors.gridMinor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
-            gx += step
-        }
-        var gy = step
-        while (gy < h) {
-            drawLine(canvasColors.gridMinor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
-            gy += step
-        }
-
-        if (project.walls.isEmpty() && project.rooms.isEmpty() && project.freehandNotes.isEmpty()) {
-            return@Canvas
-        }
-
-        val camera = ViewportCamera.fitProject(project, w, h, paddingFraction = 0.16f)
-
-        for (room in project.rooms) {
-            if (room.polygonMm.size < 3) continue
-            val path = Path()
-            room.polygonMm.forEachIndexed { idx, pt ->
-                val scr = camera.worldToScreen(pt, w, h)
-                if (idx == 0) path.moveTo(scr.x, scr.y) else path.lineTo(scr.x, scr.y)
-            }
-            path.close()
-            drawPath(path, Color(room.colorArgb))
-        }
-
-        for (note in project.freehandNotes) {
-            if (note.pointsMm.size < 2) continue
-            val path = Path()
-            note.pointsMm.forEachIndexed { idx, pt ->
-                val scr = camera.worldToScreen(pt.toPointMm(), w, h)
-                if (idx == 0) path.moveTo(scr.x, scr.y) else path.lineTo(scr.x, scr.y)
-            }
-            drawPath(
-                path = path,
-                color = Color(note.colorArgb).copy(alpha = 0.8f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f)
-            )
-        }
-
-        for (wall in project.walls) {
-            val s = camera.worldToScreen(wall.startMm, w, h)
-            val e = camera.worldToScreen(wall.endMm, w, h)
-            val wallColor = if (wall.colorArgb == ArchitecturalPalette.WALL_SLATE) {
-                canvasColors.defaultWallOnCanvas
-            } else {
-                Color(wall.colorArgb)
-            }
-            val strokePx = max(2.5f, camera.mmToPx(wall.thicknessMm))
-            drawLine(
-                color = wallColor,
-                start = s,
-                end = e,
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round
-            )
         }
     }
 }

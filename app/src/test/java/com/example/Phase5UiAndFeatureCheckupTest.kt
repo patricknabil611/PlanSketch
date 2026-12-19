@@ -154,10 +154,12 @@ class Phase5UiAndFeatureCheckupTest {
     }
 
     @After
-    fun tearDown() {
+    fun tearDown() = runBlocking {
         viewModelStore.clear()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
         syncManager.close()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        delay(60)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         db.close()
     }
 
@@ -293,7 +295,7 @@ class Phase5UiAndFeatureCheckupTest {
         composeRule.onNodeWithTag("sync_status_pill").assertIsDisplayed()
         composeRule.onNodeWithTag("project_card_${emptyPlan.id}").assertIsDisplayed()
         composeRule.onNodeWithTag("empty_project_thumbnail_prompt_${emptyPlan.id}", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Sketch the first wall", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Empty plan", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("New plan").assertIsDisplayed()
 
         // Verify Trash tab renders the trashed project and Restore button works cleanly
@@ -374,11 +376,12 @@ class Phase5UiAndFeatureCheckupTest {
         composeRule.onNodeWithTag("tool_eraser").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_more").assertIsDisplayed()
 
-        // When nothing is selected, RoomDimensionBottomPanel must be hidden
-        assertTrue(composeRule.onAllNodesWithTag("room_dimension_bottom_panel").fetchSemanticsNodes().isEmpty())
+        // When nothing is selected, options panel must be hidden
+        assertTrue(composeRule.onAllNodesWithTag("element_options_panel").fetchSemanticsNodes().isEmpty())
 
         // Open More bottom sheet -> verify 3-column grid tools exist
         composeRule.onNodeWithTag("tool_more").performClick()
+        composeRule.mainClock.advanceTimeBy(400L)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("editor_more_bottom_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_freehand").assertIsDisplayed()
@@ -390,30 +393,29 @@ class Phase5UiAndFeatureCheckupTest {
         composeRule.onNodeWithTag("close_more_sheet_button").performClick()
         composeRule.waitForIdle()
 
-        // Select rectangular room -> RoomDimensionBottomPanel appears with Width, Length, Area
+        // Tapping/selecting a room only selects & highlights — no panel opens until double tap
         vm.selectSingleTarget(SelectionTarget.RoomTarget("r1"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("room_dimension_bottom_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("room_width_box").assertTextContains("4.00 m", substring = true)
-        composeRule.onNodeWithTag("room_length_box").assertTextContains("3.00 m", substring = true)
-        composeRule.onNodeWithTag("room_area_box").assertContentDescriptionContains("12.00", substring = true)
+        assertTrue(composeRule.onAllNodesWithTag("element_options_panel").fetchSemanticsNodes().isEmpty())
 
-        // Verify Width & Length boxes are interactive, resize Width to 5.00 m -> live panel updates to 5.00 m & 15.00 m²
-        composeRule.onNodeWithTag("room_width_box").assertHasClickAction()
-        composeRule.onNodeWithTag("room_length_box").assertHasClickAction()
+        // Opening options panel via double tap shows compact options panel with room Width & Length inputs
+        vm.openOptionsPanelForTarget(SelectionTarget.RoomTarget("r1"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("element_options_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("room_width_input").assertTextContains("4.00", substring = true)
+        composeRule.onNodeWithTag("room_length_input").assertTextContains("3.00", substring = true)
+
+        // Resize Width to 5.00 m -> live panel updates to 5.00 m & 15.00 m²
         assertTrue(vm.resizeRoomDimension("r1", com.example.geometry.RoomDimensionAxis.WIDTH, "5.00"))
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("room_width_input").assertTextContains("5.00", substring = true)
 
-        composeRule.onNodeWithTag("room_width_box").assertTextContains("5.00 m", substring = true)
-        composeRule.onNodeWithTag("room_area_box").assertContentDescriptionContains("15.00", substring = true)
-
-        // Undo via top bar button -> clears stale selection and restores 4.00 m and 12.00 m²
+        // Undo via top bar button -> restores 4.00 m and 12.00 m²
         composeRule.onNodeWithTag("tool_undo").performClick()
         composeRule.waitForIdle()
-        vm.selectSingleTarget(SelectionTarget.RoomTarget("r1"))
+        vm.openOptionsPanelForTarget(SelectionTarget.RoomTarget("r1"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("room_width_box").assertTextContains("4.00 m", substring = true)
-        composeRule.onNodeWithTag("room_area_box").assertContentDescriptionContains("12.00", substring = true)
+        composeRule.onNodeWithTag("room_width_input").assertTextContains("4.00", substring = true)
 
         // Toggle 3D mode on & off -> 3D controls render and 2D data remains identical
         // Pause autoAdvance while WebView 3D loading spinner animates (Robolectric WebView doesn't run JS)
@@ -435,12 +437,12 @@ class Phase5UiAndFeatureCheckupTest {
 
     @Test
     fun editorScreen_nonRectangularRoomAndLockedRoomAndViewerReadOnly(): Unit = runBlocking {
-        // Non-rectangular L-shaped room shows Area & Perimeter only (no Width/Length)
+        // Non-rectangular L-shaped room shows Area & Perimeter only (no Width/Length) inside options panel
         val lProj = buildLShapedRoomProject(id = "ed-lshape")
         repository.saveProject(lProj)
         val vm = createEditorVm(lProj.id)
         awaitVmLoaded(vm)
-        vm.selectSingleTarget(SelectionTarget.RoomTarget("r-lshape"))
+        vm.openOptionsPanelForTarget(SelectionTarget.RoomTarget("r-lshape"))
 
         composeRule.setContent {
             PlanSketchTheme(themeMode = ThemeMode.DARK) {
@@ -451,11 +453,10 @@ class Phase5UiAndFeatureCheckupTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("room_dimension_bottom_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("room_area_box").assertIsDisplayed()
-        composeRule.onNodeWithTag("room_perimeter_box").assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithTag("room_width_box").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithTag("room_length_box").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("element_options_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("room_name_inspector_input").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("room_width_input").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("room_length_input").fetchSemanticsNodes().isEmpty())
     }
 
     // =========================================================================

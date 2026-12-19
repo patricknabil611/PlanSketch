@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.local.ProjectDao
 import com.example.data.local.ProjectEntity
+import com.example.data.local.ProjectStorageScope
 import com.example.data.local.ProjectVersionDao
 import com.example.data.local.ProjectVersionEntity
 import com.example.data.sync.CloudSyncManager
@@ -19,6 +20,7 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -37,14 +39,32 @@ class ProjectRepository(
     val syncStatus: StateFlow<SyncIndicatorState> = syncManager.syncStatus
     val lastSyncError: StateFlow<String?> = syncManager.lastSyncError
     val activeUser: StateFlow<AuthUserInfo?> = syncManager.activeUser
+    val pendingSyncCount: StateFlow<Int> = syncManager.pendingSyncCount
+    val conflictNotice: StateFlow<String?> = syncManager.conflictNotice
 
-    val projects: Flow<List<Project>> = projectDao.observeAllProjects().map { entities ->
-        entities.mapNotNull { entity -> entity.toDomain() }
+    /**
+     * Strictly scoped visible plans:
+     * - Guest mode (`activeUser == null`): ONLY GUEST and pre-migration LEGACY plans. Never shows any Google account's plans.
+     * - Signed-in mode (`activeUser == user`): ONLY ACCOUNT plans for `user.uid` plus device-only GUEST plans kept on device.
+     *   A different Google account can NEVER see another account's plans.
+     */
+    val projects: Flow<List<Project>> = combine(
+        projectDao.observeAllProjects(),
+        syncManager.activeUser
+    ) { entities, user ->
+        entities.mapNotNull { entity ->
+            if (!isEntityVisibleForUser(entity, user)) return@mapNotNull null
+            entity.toDomain()
+        }
     }
 
-    val trashedProjects: Flow<List<TrashedProject>> = projectDao.observeTrashedProjects().map { entities ->
+    val trashedProjects: Flow<List<TrashedProject>> = combine(
+        projectDao.observeTrashedProjects(),
+        syncManager.activeUser
+    ) { entities, user ->
         val now = System.currentTimeMillis()
         entities.mapNotNull { entity ->
+            if (!isEntityVisibleForUser(entity, user)) return@mapNotNull null
             val domain = entity.toDomain() ?: return@mapNotNull null
             val deletedAt = entity.deletedAt ?: return@mapNotNull null
             val remainingMs = (deletedAt + TRASH_RETENTION_MS - now).coerceAtLeast(0L)
@@ -57,8 +77,12 @@ class ProjectRepository(
         }
     }
 
-    fun observeProject(id: String): Flow<Project?> = projectDao.observeProjectById(id).map { entity ->
-        entity?.toDomain()
+    fun observeProject(id: String): Flow<Project?> = combine(
+        projectDao.observeProjectById(id),
+        syncManager.activeUser
+    ) { entity, user ->
+        if (entity == null || !isEntityVisibleForUser(entity, user)) null
+        else entity.toDomain()
     }
 
     fun observeVersionHistory(projectId: String): Flow<List<ProjectVersion>> =
@@ -67,8 +91,107 @@ class ProjectRepository(
         }
 
     suspend fun getProject(id: String): Project? = withContext(Dispatchers.IO) {
-        projectDao.getProjectById(id)?.takeIf { it.deletedAt == null }?.toDomain()
+        val entity = projectDao.getProjectById(id)?.takeIf { it.deletedAt == null } ?: return@withContext null
+        if (!isEntityVisibleForUser(entity, syncManager.activeUser.value)) return@withContext null
+        entity.toDomain()
     }
+
+    suspend fun countGuestPlans(): Int = withContext(Dispatchers.IO) {
+        projectDao.countGuestProjects()
+    }
+
+    suspend fun getGuestPlans(): List<Project> = withContext(Dispatchers.IO) {
+        projectDao.getGuestProjectsOnce().mapNotNull { it.toDomain() }
+    }
+
+    suspend fun getUnsyncedCountForActiveUser(): Int = syncManager.getPendingSyncCountForActiveUser()
+
+    fun consumeConflictNotice() {
+        syncManager.consumeConflictNotice()
+    }
+
+    /**
+     * Converts all device-only guest plans into plans owned by `user` and queues them for Firebase sync.
+     * Preserves plan IDs (no duplicates) and all existing drawing data and version snapshots.
+     */
+    suspend fun migrateGuestPlansToAccount(user: AuthUserInfo): Int = withContext(Dispatchers.IO) {
+        val guestEntities = projectDao.getGuestProjectsOnce()
+        var migratedCount = 0
+        for (entity in guestEntities) {
+            val domain = entity.toDomain() ?: continue
+            val owned = domain.copy(
+                updatedAt = maxOf(domain.updatedAt, System.currentTimeMillis()),
+                ownerId = user.uid,
+                ownerEmail = user.emailLower,
+                ownerName = user.displayName,
+                members = emptyMap(),
+                memberUids = listOf(user.uid),
+                memberEmails = listOfNotNull(user.emailLower.takeIf { it.isNotBlank() }),
+                pendingRoles = emptyMap(),
+                memberProfiles = mapOf(
+                    user.uid to ProjectMemberProfile(
+                        uid = user.uid,
+                        email = user.emailLower,
+                        displayName = user.displayName,
+                        photoUrl = user.photoUrl,
+                        role = CollaboratorRole.OWNER.firestoreValue
+                    )
+                ),
+                isLocalOnly = false
+            )
+            projectDao.upsertProject(
+                owned.toEntity(
+                    storageScope = ProjectStorageScope.ACCOUNT,
+                    accountUid = user.uid,
+                    lastSyncedRemoteUpdatedAt = 0L
+                )
+            )
+            syncManager.enqueueUpsert(owned.id, accountUid = user.uid)
+            migratedCount++
+        }
+        migratedCount
+    }
+
+    /**
+     * Promotes a single device-only guest plan to the signed-in user's account (e.g. when sharing it).
+     */
+    suspend fun migrateSingleGuestPlanToAccount(projectId: String, user: AuthUserInfo): Project? =
+        withContext(Dispatchers.IO) {
+            val entity = projectDao.getProjectById(projectId) ?: return@withContext null
+            val domain = entity.toDomain() ?: return@withContext null
+            if (entity.storageScope == ProjectStorageScope.ACCOUNT && entity.accountUid == user.uid) {
+                return@withContext domain
+            }
+            val owned = domain.copy(
+                updatedAt = System.currentTimeMillis(),
+                ownerId = user.uid,
+                ownerEmail = user.emailLower,
+                ownerName = user.displayName,
+                members = emptyMap(),
+                memberUids = listOf(user.uid),
+                memberEmails = listOfNotNull(user.emailLower.takeIf { it.isNotBlank() }),
+                pendingRoles = emptyMap(),
+                memberProfiles = mapOf(
+                    user.uid to ProjectMemberProfile(
+                        uid = user.uid,
+                        email = user.emailLower,
+                        displayName = user.displayName,
+                        photoUrl = user.photoUrl,
+                        role = CollaboratorRole.OWNER.firestoreValue
+                    )
+                ),
+                isLocalOnly = false
+            )
+            projectDao.upsertProject(
+                owned.toEntity(
+                    storageScope = ProjectStorageScope.ACCOUNT,
+                    accountUid = user.uid,
+                    lastSyncedRemoteUpdatedAt = 0L
+                )
+            )
+            syncManager.enqueueUpsert(owned.id, accountUid = user.uid)
+            owned
+        }
 
     suspend fun createProject(
         name: String,
@@ -76,6 +199,7 @@ class ProjectRepository(
     ): Project = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val user = syncManager.activeUser.value
+        val isGuest = user == null
         val ownerId = user?.uid.orEmpty()
         val ownerEmail = user?.emailLower.orEmpty()
         val ownerName = user?.displayName.orEmpty()
@@ -104,26 +228,73 @@ class ProjectRepository(
             ownerName = ownerName,
             memberUids = listOfNotNull(ownerId.takeIf { it.isNotBlank() }),
             memberEmails = listOfNotNull(ownerEmail.takeIf { it.isNotBlank() }),
-            memberProfiles = profiles
+            memberProfiles = profiles,
+            isLocalOnly = isGuest
         )
-        projectDao.upsertProject(project.toEntity())
+        val scope = if (isGuest) ProjectStorageScope.GUEST else ProjectStorageScope.ACCOUNT
+        projectDao.upsertProject(
+            project.toEntity(
+                storageScope = scope,
+                accountUid = ownerId,
+                lastSyncedRemoteUpdatedAt = 0L
+            )
+        )
         recordVersionSnapshotIfChanged(project, force = true)
-        syncManager.enqueueUpsert(project.id)
+        if (!isGuest) {
+            syncManager.enqueueUpsert(project.id, accountUid = ownerId)
+        }
         project
     }
 
     suspend fun saveProject(project: Project, recordVersion: Boolean = true): Project = withContext(Dispatchers.IO) {
-        val previous = projectDao.getProjectById(project.id)?.toDomain()
+        val existingEntity = projectDao.getProjectById(project.id)
+        val previous = existingEntity?.toDomain()
+        val user = syncManager.activeUser.value
+
+        val resolvedScope: String
+        val resolvedAccountUid: String
+        val resolvedRemoteTs: Long
+        when {
+            existingEntity != null && existingEntity.storageScope == ProjectStorageScope.GUEST -> {
+                resolvedScope = ProjectStorageScope.GUEST
+                resolvedAccountUid = ""
+                resolvedRemoteTs = 0L
+            }
+            existingEntity != null && existingEntity.storageScope == ProjectStorageScope.ACCOUNT -> {
+                resolvedScope = ProjectStorageScope.ACCOUNT
+                resolvedAccountUid = existingEntity.accountUid.ifBlank { user?.uid.orEmpty() }
+                resolvedRemoteTs = existingEntity.lastSyncedRemoteUpdatedAt
+            }
+            user != null -> {
+                resolvedScope = ProjectStorageScope.ACCOUNT
+                resolvedAccountUid = user.uid
+                resolvedRemoteTs = existingEntity?.lastSyncedRemoteUpdatedAt ?: 0L
+            }
+            else -> {
+                resolvedScope = ProjectStorageScope.GUEST
+                resolvedAccountUid = ""
+                resolvedRemoteTs = 0L
+            }
+        }
+
         val stamped = ObjectConflictMerger.stampModifiedObjects(
             previous = previous,
-            next = project,
+            next = project.copy(isLocalOnly = resolvedScope == ProjectStorageScope.GUEST),
             nowMs = System.currentTimeMillis()
         )
-        projectDao.upsertProject(stamped.toEntity())
+        projectDao.upsertProject(
+            stamped.toEntity(
+                storageScope = resolvedScope,
+                accountUid = resolvedAccountUid,
+                lastSyncedRemoteUpdatedAt = resolvedRemoteTs
+            )
+        )
         if (recordVersion) {
             recordVersionSnapshotIfChanged(stamped, force = false)
         }
-        syncManager.enqueueUpsert(stamped.id)
+        if (resolvedScope == ProjectStorageScope.ACCOUNT && resolvedAccountUid.isNotBlank()) {
+            syncManager.enqueueUpsert(stamped.id, accountUid = resolvedAccountUid)
+        }
         stamped
     }
 
@@ -132,9 +303,9 @@ class ProjectRepository(
         if (versionEntity.projectId != projectId) return@withContext null
         val restoredPlan = runCatching { projectAdapter.fromJson(versionEntity.payloadJson) }.getOrNull()
             ?: return@withContext null
-        val current = projectDao.getProjectById(projectId)?.toDomain()
+        val currentEntity = projectDao.getProjectById(projectId)
+        val current = currentEntity?.toDomain()
         if (current != null) {
-            // Preserve current state as a checkpoint before restoring so nothing is ever lost
             recordVersionSnapshotIfChanged(current, force = false)
         }
         val now = System.currentTimeMillis()
@@ -150,41 +321,51 @@ class ProjectRepository(
                 memberUids = current.memberUids,
                 memberEmails = current.memberEmails,
                 pendingRoles = current.pendingRoles,
-                memberProfiles = current.memberProfiles
+                memberProfiles = current.memberProfiles,
+                isLocalOnly = current.isLocalOnly
             )
         } else {
             restoredPlan.copy(id = projectId, updatedAt = now)
         }
-        val stamped = ObjectConflictMerger.stampModifiedObjects(
-            previous = current,
-            next = mergedMeta,
-            nowMs = now
+        val saved = saveProject(mergedMeta, recordVersion = false)
+        recordVersionSnapshotIfChanged(
+            saved,
+            force = true,
+            customSummary = "Restored snapshot (${buildVersionSummary(saved)})"
         )
-        projectDao.upsertProject(stamped.toEntity())
-        recordVersionSnapshotIfChanged(stamped, force = true, customSummary = "Restored snapshot (${buildVersionSummary(stamped)})")
-        syncManager.enqueueUpsert(stamped.id)
-        stamped
+        saved
     }
 
     suspend fun renameProject(projectId: String, newName: String) = withContext(Dispatchers.IO) {
-        val existing = projectDao.getProjectById(projectId)?.toDomain() ?: return@withContext
+        val existingEntity = projectDao.getProjectById(projectId) ?: return@withContext
+        val existing = existingEntity.toDomain() ?: return@withContext
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return@withContext
         val updated = existing.copy(
             name = trimmed,
             updatedAt = System.currentTimeMillis()
         )
-        projectDao.upsertProject(updated.toEntity())
-        syncManager.enqueueUpsert(updated.id)
+        projectDao.upsertProject(
+            updated.toEntity(
+                storageScope = existingEntity.storageScope,
+                accountUid = existingEntity.accountUid,
+                lastSyncedRemoteUpdatedAt = existingEntity.lastSyncedRemoteUpdatedAt
+            )
+        )
+        if (existingEntity.storageScope == ProjectStorageScope.ACCOUNT && existingEntity.accountUid.isNotBlank()) {
+            syncManager.enqueueUpsert(updated.id, accountUid = existingEntity.accountUid)
+        }
     }
 
     suspend fun duplicateProject(projectId: String): Project? = withContext(Dispatchers.IO) {
-        val existing = projectDao.getProjectById(projectId)?.toDomain() ?: return@withContext null
+        val existingEntity = projectDao.getProjectById(projectId) ?: return@withContext null
+        val existing = existingEntity.toDomain() ?: return@withContext null
         val now = System.currentTimeMillis()
         val user = syncManager.activeUser.value
-        val ownerId = user?.uid.orEmpty()
-        val ownerEmail = user?.emailLower.orEmpty()
-        val ownerName = user?.displayName.orEmpty()
+        val isGuest = user == null || existingEntity.storageScope == ProjectStorageScope.GUEST
+        val ownerId = if (isGuest) "" else user.uid
+        val ownerEmail = if (isGuest) "" else user.emailLower
+        val ownerName = if (isGuest) "" else user.displayName
 
         val copy = existing.copy(
             id = UUID.randomUUID().toString(),
@@ -198,7 +379,7 @@ class ProjectRepository(
             memberUids = listOfNotNull(ownerId.takeIf { it.isNotBlank() }),
             memberEmails = listOfNotNull(ownerEmail.takeIf { it.isNotBlank() }),
             pendingRoles = emptyMap(),
-            memberProfiles = if (user != null) {
+            memberProfiles = if (!isGuest) {
                 mapOf(
                     user.uid to ProjectMemberProfile(
                         uid = user.uid,
@@ -211,46 +392,78 @@ class ProjectRepository(
             } else {
                 emptyMap()
             },
-            deletedObjectIds = emptyMap()
+            deletedObjectIds = emptyMap(),
+            isLocalOnly = isGuest
         )
-        projectDao.upsertProject(copy.toEntity())
+        val scope = if (isGuest) ProjectStorageScope.GUEST else ProjectStorageScope.ACCOUNT
+        projectDao.upsertProject(
+            copy.toEntity(
+                storageScope = scope,
+                accountUid = ownerId,
+                lastSyncedRemoteUpdatedAt = 0L
+            )
+        )
         recordVersionSnapshotIfChanged(copy, force = true)
-        syncManager.enqueueUpsert(copy.id)
+        if (!isGuest) {
+            syncManager.enqueueUpsert(copy.id, accountUid = ownerId)
+        }
         copy
     }
 
     /**
-     * Moves a project into local 30-day Trash for safe recovery.
+     * Moves a project into local 30-day Trash. For signed-in account plans, deletes from Firebase
+     * so the deletion propagates to all signed-in devices.
      */
     suspend fun moveProjectToTrash(projectId: String) = withContext(Dispatchers.IO) {
+        val entity = projectDao.getProjectById(projectId)
         projectDao.markTrashed(projectId, System.currentTimeMillis())
-        syncManager.enqueueDelete(projectId)
+        if (entity != null && entity.storageScope == ProjectStorageScope.ACCOUNT && entity.accountUid.isNotBlank()) {
+            val domain = entity.toDomain()
+            if (domain == null || domain.isOwnedBy(entity.accountUid)) {
+                syncManager.enqueueDelete(projectId, accountUid = entity.accountUid)
+            }
+        }
     }
 
     /**
-     * Restores a trashed project back to active projects and re-syncs it to cloud.
+     * Restores a trashed project back to active projects and re-syncs it to cloud if it is an account plan.
      */
     suspend fun restoreProjectFromTrash(projectId: String) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val entity = projectDao.getProjectById(projectId)
         projectDao.restoreFromTrash(projectId, now)
-        syncManager.enqueueUpsert(projectId)
+        if (entity != null && entity.storageScope == ProjectStorageScope.ACCOUNT && entity.accountUid.isNotBlank()) {
+            syncManager.enqueueUpsert(projectId, accountUid = entity.accountUid)
+        }
     }
 
     /**
      * Permanently removes a project and all its autosaved version snapshots.
      */
     suspend fun permanentlyDeleteProject(projectId: String) = withContext(Dispatchers.IO) {
+        val entity = projectDao.getProjectById(projectId)
         projectVersionDao.deleteVersionsForProject(projectId)
         projectDao.deleteProjectById(projectId)
-        syncManager.enqueueDelete(projectId)
+        if (entity != null && entity.storageScope == ProjectStorageScope.ACCOUNT && entity.accountUid.isNotBlank()) {
+            val domain = entity.toDomain()
+            if (domain == null || domain.isOwnedBy(entity.accountUid)) {
+                syncManager.enqueueDelete(projectId, accountUid = entity.accountUid)
+            }
+        }
     }
 
     suspend fun emptyTrash() = withContext(Dispatchers.IO) {
-        val trashed = projectDao.getTrashedProjectsOnce()
+        val user = syncManager.activeUser.value
+        val trashed = projectDao.getTrashedProjectsOnce().filter { isEntityVisibleForUser(it, user) }
         for (entity in trashed) {
             projectVersionDao.deleteVersionsForProject(entity.id)
             projectDao.deleteProjectById(entity.id)
-            syncManager.enqueueDelete(entity.id)
+            if (entity.storageScope == ProjectStorageScope.ACCOUNT && entity.accountUid.isNotBlank()) {
+                val domain = entity.toDomain()
+                if (domain == null || domain.isOwnedBy(entity.accountUid)) {
+                    syncManager.enqueueDelete(entity.id, accountUid = entity.accountUid)
+                }
+            }
         }
     }
 
@@ -265,6 +478,25 @@ class ProjectRepository(
     }
 
     suspend fun deleteProject(projectId: String) = moveProjectToTrash(projectId)
+
+    private fun isEntityVisibleForUser(entity: ProjectEntity, user: AuthUserInfo?): Boolean {
+        return when (entity.storageScope) {
+            ProjectStorageScope.GUEST -> true
+            ProjectStorageScope.ACCOUNT -> user != null && entity.accountUid == user.uid
+            ProjectStorageScope.LEGACY -> {
+                if (user == null) {
+                    true
+                } else {
+                    val domain = entity.toDomain() ?: return false
+                    domain.ownerId.isBlank() ||
+                        domain.ownerId == user.uid ||
+                        user.uid in domain.memberUids ||
+                        (user.emailLower.isNotBlank() && user.emailLower in domain.memberEmails)
+                }
+            }
+            else -> false
+        }
+    }
 
     private suspend fun recordVersionSnapshotIfChanged(
         project: Project,
@@ -329,17 +561,23 @@ class ProjectRepository(
     )
 
     /**
-     * Adds or updates a collaborator by Google account email (Owner only).
+     * Adds or updates a collaborator by Google account email (Owner only, requires sign-in).
      */
     suspend fun addCollaborator(
         projectId: String,
         email: String,
         role: CollaboratorRole
     ): Result<Project> = withContext(Dispatchers.IO) {
-        val existing = projectDao.getProjectById(projectId)?.toDomain()
-            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
         val user = syncManager.activeUser.value
-        if (user != null && !existing.isOwnedBy(user.uid)) {
+            ?: return@withContext Result.failure(IllegalStateException("Sign in with Google to share plans"))
+        val existingEntity = projectDao.getProjectById(projectId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
+        val existing = existingEntity.toDomain()
+            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
+        if (existingEntity.storageScope == ProjectStorageScope.GUEST) {
+            return@withContext Result.failure(IllegalStateException("Add this guest plan to your Google account first to share it"))
+        }
+        if (!existing.isOwnedBy(user.uid)) {
             return@withContext Result.failure(IllegalStateException("Only the owner can share this plan"))
         }
 
@@ -357,7 +595,6 @@ class ProjectRepository(
             CollaboratorRole.VIEWER.firestoreValue
         }
 
-        // Check if collaborator already has a claimed UID profile (prefer non-blank UID)
         val matchingProfiles = existing.memberProfiles.values.filter {
             it.email.equals(normalizedEmail, ignoreCase = true)
         }
@@ -395,10 +632,17 @@ class ProjectRepository(
             members = nextMembers,
             memberEmails = nextMemberEmails,
             pendingRoles = nextPendingRoles,
-            memberProfiles = nextProfiles
+            memberProfiles = nextProfiles,
+            isLocalOnly = false
         )
-        projectDao.upsertProject(updated.toEntity())
-        syncManager.enqueueSharingUpdate(updated.id)
+        projectDao.upsertProject(
+            updated.toEntity(
+                storageScope = ProjectStorageScope.ACCOUNT,
+                accountUid = user.uid,
+                lastSyncedRemoteUpdatedAt = existingEntity.lastSyncedRemoteUpdatedAt
+            )
+        )
+        syncManager.enqueueSharingUpdate(updated.id, accountUid = user.uid)
         Result.success(updated)
     }
 
@@ -412,10 +656,13 @@ class ProjectRepository(
         projectId: String,
         email: String
     ): Result<Project> = withContext(Dispatchers.IO) {
-        val existing = projectDao.getProjectById(projectId)?.toDomain()
-            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
         val user = syncManager.activeUser.value
-        if (user != null && !existing.isOwnedBy(user.uid)) {
+            ?: return@withContext Result.failure(IllegalStateException("Sign in with Google to manage sharing"))
+        val existingEntity = projectDao.getProjectById(projectId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
+        val existing = existingEntity.toDomain()
+            ?: return@withContext Result.failure(IllegalArgumentException("Project not found"))
+        if (!existing.isOwnedBy(user.uid)) {
             return@withContext Result.failure(IllegalStateException("Only the owner can remove members"))
         }
 
@@ -451,10 +698,17 @@ class ProjectRepository(
             memberUids = nextMemberUids,
             memberEmails = nextMemberEmails,
             pendingRoles = nextPendingRoles,
-            memberProfiles = nextProfiles
+            memberProfiles = nextProfiles,
+            isLocalOnly = false
         )
-        projectDao.upsertProject(updated.toEntity())
-        syncManager.enqueueSharingUpdate(updated.id)
+        projectDao.upsertProject(
+            updated.toEntity(
+                storageScope = ProjectStorageScope.ACCOUNT,
+                accountUid = user.uid,
+                lastSyncedRemoteUpdatedAt = existingEntity.lastSyncedRemoteUpdatedAt
+            )
+        )
+        syncManager.enqueueSharingUpdate(updated.id, accountUid = user.uid)
         Result.success(updated)
     }
 
@@ -468,13 +722,20 @@ class ProjectRepository(
         return at > 0 && dot > at + 1 && dot < email.length - 1 && !email.contains(' ')
     }
 
-    private fun Project.toEntity(): ProjectEntity {
+    private fun Project.toEntity(
+        storageScope: String,
+        accountUid: String,
+        lastSyncedRemoteUpdatedAt: Long
+    ): ProjectEntity {
         return ProjectEntity(
             id = id,
             name = name,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            payloadJson = projectAdapter.toJson(this)
+            payloadJson = projectAdapter.toJson(this),
+            storageScope = storageScope,
+            accountUid = accountUid,
+            lastSyncedRemoteUpdatedAt = lastSyncedRemoteUpdatedAt
         )
     }
 
@@ -484,7 +745,8 @@ class ProjectRepository(
                 id = id,
                 name = name,
                 createdAt = createdAt,
-                updatedAt = updatedAt
+                updatedAt = updatedAt,
+                isLocalOnly = storageScope == ProjectStorageScope.GUEST
             )
         }.getOrNull()
     }

@@ -15,8 +15,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.SyncProblem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,29 +73,33 @@ fun SyncStatusPill(
 ) {
     val containerColor by animateColorAsState(
         targetValue = when (status) {
+            SyncIndicatorState.SAVED_ON_DEVICE -> MaterialTheme.colorScheme.surfaceVariant
             SyncIndicatorState.SYNCED -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
             SyncIndicatorState.SYNCING -> MaterialTheme.colorScheme.primaryContainer
-            SyncIndicatorState.OFFLINE -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+            SyncIndicatorState.SYNC_FAILED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.90f)
         },
         label = "sync_bg"
     )
     val contentColor by animateColorAsState(
         targetValue = when (status) {
+            SyncIndicatorState.SAVED_ON_DEVICE -> MaterialTheme.colorScheme.onSurfaceVariant
             SyncIndicatorState.SYNCED -> MaterialTheme.colorScheme.onSecondaryContainer
             SyncIndicatorState.SYNCING -> MaterialTheme.colorScheme.onPrimaryContainer
-            SyncIndicatorState.OFFLINE -> MaterialTheme.colorScheme.onErrorContainer
+            SyncIndicatorState.SYNC_FAILED -> MaterialTheme.colorScheme.onErrorContainer
         },
         label = "sync_fg"
     )
     val label = when (status) {
+        SyncIndicatorState.SAVED_ON_DEVICE -> stringResource(R.string.sync_saved_on_device)
         SyncIndicatorState.SYNCED -> stringResource(R.string.sync_synced)
         SyncIndicatorState.SYNCING -> stringResource(R.string.sync_syncing)
-        SyncIndicatorState.OFFLINE -> stringResource(R.string.sync_offline)
+        SyncIndicatorState.SYNC_FAILED -> stringResource(R.string.sync_failed)
     }
     val icon = when (status) {
+        SyncIndicatorState.SAVED_ON_DEVICE -> Icons.Outlined.PhoneAndroid
         SyncIndicatorState.SYNCED -> Icons.Outlined.CloudDone
         SyncIndicatorState.SYNCING -> Icons.Outlined.CloudSync
-        SyncIndicatorState.OFFLINE -> Icons.Outlined.CloudOff
+        SyncIndicatorState.SYNC_FAILED -> Icons.Outlined.SyncProblem
     }
 
     if (onClick != null) {

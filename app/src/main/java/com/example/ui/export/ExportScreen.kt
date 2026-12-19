@@ -97,6 +97,7 @@ import com.example.ui.common.PlanSketchSegmentedRow
 import com.example.ui.common.planSketchChipBorder
 import com.example.ui.common.planSketchChipColors
 import com.example.ui.common.planSketchSwitchColors
+import com.example.ui.theme.BoardBackgroundEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPlanSketchColors
 import com.example.ui.theme.planSketchInputColors
@@ -134,16 +135,12 @@ fun ExportScreen(
         val rendered = withContext(Dispatchers.Default) {
             FloorPlanExportRenderer.renderPreviewBitmap(project, options, maxSidePx = 960)
         }
-        val old = previewBitmap
         previewBitmap = rendered
-        if (old != null && old !== rendered && !old.isRecycled) {
-            old.recycle()
-        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+            previewBitmap = null
         }
     }
 
@@ -311,6 +308,7 @@ fun ExportScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         ExportControlsColumn(
+                            project = project,
                             options = options,
                             customWidthInput = customWidthInput,
                             autoScaleHint = autoScaleHint,
@@ -353,6 +351,7 @@ fun ExportScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         ExportControlsColumn(
+                            project = project,
                             options = options,
                             customWidthInput = customWidthInput,
                             autoScaleHint = autoScaleHint,
@@ -479,6 +478,7 @@ private fun CheckerboardBackdrop(modifier: Modifier = Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExportControlsColumn(
+    project: Project,
     options: ExportOptions,
     customWidthInput: String,
     autoScaleHint: String,
@@ -582,62 +582,76 @@ private fun ExportControlsColumn(
         }
     }
 
-    // 2. Background Style
+    // 2. Background Style (Board background default + White for printing + Transparent + Blueprint)
     ExportSectionCard(title = "Background Style") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ExportBackgroundStyle.entries.forEach { style ->
-                val selected = options.backgroundStyle == style
-                val swatchBg = when (style) {
-                    ExportBackgroundStyle.WHITE -> Color.White
-                    ExportBackgroundStyle.TRANSPARENT -> Color(0xFFE2E8F0)
-                    ExportBackgroundStyle.BLUEPRINT -> Color(0xFF0A2A54)
-                }
-                val checkTint = if (style == ExportBackgroundStyle.BLUEPRINT) Color.White else Color(0xFF0F2E2B)
+        val boardArgb = project.settings.resolvedBoardBackgroundArgb()
+        ExportBackgroundStyle.entries.chunked(2).forEach { rowStyles ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowStyles.forEach { style ->
+                    val selected = options.backgroundStyle == style
+                    val swatchBg = when (style) {
+                        ExportBackgroundStyle.BOARD -> Color(boardArgb)
+                        ExportBackgroundStyle.WHITE -> Color.White
+                        ExportBackgroundStyle.TRANSPARENT -> Color(0xFFE2E8F0)
+                        ExportBackgroundStyle.BLUEPRINT -> Color(0xFF0A2A54)
+                    }
+                    val checkTint = when (style) {
+                        ExportBackgroundStyle.BOARD -> Color(BoardBackgroundEngine.readableTextOn(boardArgb))
+                        ExportBackgroundStyle.BLUEPRINT -> Color.White
+                        else -> Color(0xFF0F2E2B)
+                    }
+                    val labelText = if (style == ExportBackgroundStyle.BOARD) {
+                        "Board (${project.settings.boardBackgroundPreset.displayName})"
+                    } else {
+                        style.label
+                    }
 
-                Surface(
-                    onClick = { onOptionsChange(options.copy(backgroundStyle = style)) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else LocalPlanSketchColors.current.inputBackground,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else LocalPlanSketchColors.current.inputBorder
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("export_bg_${style.name.lowercase()}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        onClick = { onOptionsChange(options.copy(backgroundStyle = style)) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else LocalPlanSketchColors.current.inputBackground,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) MaterialTheme.colorScheme.primary else LocalPlanSketchColors.current.inputBorder
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("export_bg_${style.name.lowercase()}")
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(swatchBg)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        Row(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = checkTint,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchBg)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = checkTint,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            text = style.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
                     }
                 }
             }

@@ -823,21 +823,42 @@ object GeometryEngine {
 
     /**
      * Parses user-entered real-world lengths in the active unit system back into exact millimetres.
-     * For FT_IN, accepts formats like: `10' 6"`, `10'6.5"`, `10ft 6in`, `10 6`, `10.5'` (feet), `42"` (inches), or plain decimal feet `10.5`.
+     * Strictly positive (> 0). Use [parseSignedLengthInputToMm] when 0 or validation of negative numbers is needed.
      */
     fun parseLengthInputToMm(input: String, unitSystem: UnitSystem): Double? {
+        return parseSignedLengthInputToMm(input, unitSystem)?.takeIf { it > 0.0 }
+    }
+
+    /**
+     * Parses user-entered real-world lengths in the active unit system into millimetres,
+     * preserving 0 and negative values so callers can run explicit range validation messages.
+     */
+    fun parseSignedLengthInputToMm(input: String, unitSystem: UnitSystem): Double? {
         val trimmed = input.trim().replace(',', '.')
         if (trimmed.isEmpty()) return null
         return when (unitSystem) {
-            UnitSystem.M -> trimmed.removeSuffix("m").trim().toDoubleOrNull()?.takeIf { it > 0.0 }?.times(1000.0)
-            UnitSystem.CM -> trimmed.removeSuffix("cm").trim().toDoubleOrNull()?.takeIf { it > 0.0 }?.times(10.0)
-            UnitSystem.MM -> trimmed.removeSuffix("mm").trim().toDoubleOrNull()?.takeIf { it > 0.0 }
-            UnitSystem.FT_IN -> parseFeetInchesToMm(trimmed)
+            UnitSystem.M -> trimmed.removeSuffix("m").trim().toDoubleOrNull()?.times(1000.0)
+            UnitSystem.CM -> trimmed.removeSuffix("cm").trim().toDoubleOrNull()?.times(10.0)
+            UnitSystem.MM -> trimmed.removeSuffix("mm").trim().toDoubleOrNull()
+            UnitSystem.FT_IN -> parseFeetInchesSignedToMm(trimmed)
         }
     }
 
-    private fun parseFeetInchesToMm(raw: String): Double? {
-        val normalized = raw
+    /**
+     * Returns an intuitive +/- stepper increment in millimetres for the user's chosen unit system.
+     */
+    fun stepperIncrementMm(unitSystem: UnitSystem, fine: Boolean = false): Double = when (unitSystem) {
+        UnitSystem.M -> if (fine) 10.0 else 50.0     // 0.01m or 0.05m
+        UnitSystem.CM -> if (fine) 10.0 else 50.0    // 1 cm or 5 cm
+        UnitSystem.MM -> if (fine) 10.0 else 50.0    // 10 mm or 50 mm
+        UnitSystem.FT_IN -> if (fine) MM_PER_INCH else MM_PER_INCH * 2.0 // 1" or 2"
+    }
+
+    private fun parseFeetInchesSignedToMm(raw: String): Double? {
+        val trimmed = raw.trim()
+        val isNeg = trimmed.startsWith("-")
+        val body = if (isNeg) trimmed.substring(1).trim() else trimmed
+        val normalized = body
             .lowercase(Locale.US)
             .replace("feet", "'")
             .replace("foot", "'")
@@ -847,35 +868,35 @@ object GeometryEngine {
             .replace("in", "\"")
             .trim()
 
-        // Case 1: Contains feet marker '
-        if (normalized.contains('\'')) {
-            val parts = normalized.split('\'', limit = 2)
-            val feet = parts[0].trim().toDoubleOrNull() ?: return null
-            val inchPart = parts.getOrElse(1) { "" }.replace("\"", "").trim()
-            val inches = if (inchPart.isEmpty()) 0.0 else (inchPart.toDoubleOrNull() ?: return null)
-            val totalMm = feet * MM_PER_FOOT + inches * MM_PER_INCH
-            return totalMm.takeIf { it > 0.0 }
-        }
-
-        // Case 2: Inches-only marker "
-        if (normalized.contains('"')) {
-            val inches = normalized.replace("\"", "").trim().toDoubleOrNull() ?: return null
-            return (inches * MM_PER_INCH).takeIf { it > 0.0 }
-        }
-
-        // Case 3: Space-separated "10 6" -> 10 ft 6 in
-        val tokens = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.size == 2) {
-            val ft = tokens[0].toDoubleOrNull()
-            val inc = tokens[1].toDoubleOrNull()
-            if (ft != null && inc != null) {
-                return (ft * MM_PER_FOOT + inc * MM_PER_INCH).takeIf { it > 0.0 }
+        val absMm: Double = when {
+            normalized.contains('\'') -> {
+                val parts = normalized.split('\'', limit = 2)
+                val feet = parts[0].trim().toDoubleOrNull() ?: return null
+                val inchPart = parts.getOrElse(1) { "" }.replace("\"", "").trim()
+                val inches = if (inchPart.isEmpty()) 0.0 else (inchPart.toDoubleOrNull() ?: return null)
+                feet * MM_PER_FOOT + inches * MM_PER_INCH
+            }
+            normalized.contains('"') -> {
+                val inches = normalized.replace("\"", "").trim().toDoubleOrNull() ?: return null
+                inches * MM_PER_INCH
+            }
+            else -> {
+                val tokens = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (tokens.size == 2) {
+                    val ft = tokens[0].toDoubleOrNull()
+                    val inc = tokens[1].toDoubleOrNull()
+                    if (ft != null && inc != null) {
+                        ft * MM_PER_FOOT + inc * MM_PER_INCH
+                    } else {
+                        return null
+                    }
+                } else {
+                    val decFeet = normalized.toDoubleOrNull() ?: return null
+                    decFeet * MM_PER_FOOT
+                }
             }
         }
-
-        // Case 4: Single numeric value -> decimal feet
-        val decFeet = normalized.toDoubleOrNull() ?: return null
-        return (decFeet * MM_PER_FOOT).takeIf { it > 0.0 }
+        return if (isNeg) -absMm else absMm
     }
 
     fun formatArea(

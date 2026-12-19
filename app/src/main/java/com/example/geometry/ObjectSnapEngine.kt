@@ -283,8 +283,7 @@ object ObjectSnapEngine {
     }
 
     /**
-     * Hit-test specifically for the 500ms long-press menu (walls, doors, and windows),
-     * prioritizing doors/windows over their host wall.
+     * Hit-test for walls, doors, and windows, prioritizing doors/windows over their host wall.
      */
     fun hitTestWallOrOpening(
         project: Project,
@@ -543,6 +542,14 @@ object ObjectSnapEngine {
         project.freehandNotes.forEach { note ->
             if (note.pointsMm.any { marquee.contains(it.toPointMm()) }) {
                 result.add(SelectionTarget.NoteTarget(note.id))
+            }
+        }
+        project.rooms.forEach { room ->
+            if (room.polygonMm.size >= 3) {
+                val center = GeometryEngine.polygonVisualCenterMm(room.polygonMm)
+                if (marquee.contains(center) || room.polygonMm.all { marquee.contains(it) }) {
+                    result.add(SelectionTarget.RoomTarget(room.id))
+                }
             }
         }
         return result

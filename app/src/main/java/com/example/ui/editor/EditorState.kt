@@ -1,8 +1,8 @@
 package com.example.ui.editor
 
-import androidx.compose.ui.geometry.Offset
 import com.example.model.AlignmentGuideLine
 import com.example.model.EditorTool
+import com.example.model.FurnitureLibraryTab
 import com.example.model.HandednessMode
 import com.example.model.PointMm
 import com.example.model.Project
@@ -13,11 +13,6 @@ enum class SaveStatus {
     SAVED,
     SAVING
 }
-
-data class LongPressObjectMenuState(
-    val target: SelectionTarget,
-    val anchorScreenPx: Offset
-)
 
 data class WallMorphAnimation(
     val wallId: String,
@@ -76,6 +71,7 @@ data class EditorUiState(
     val showSettingsScreen: Boolean = false,
     val showExportScreen: Boolean = false,
     val showFurnitureLibrary: Boolean = false,
+    val selectedFurnitureTab: FurnitureLibraryTab = FurnitureLibraryTab.BEDROOM,
     val showSummaryPanel: Boolean = false,
     val showVersionHistory: Boolean = false,
     val dimensionAnchorMm: PointMm? = null,
@@ -84,15 +80,18 @@ data class EditorUiState(
     val calibrationCameraAdjustment: CalibrationCameraAdjustment? = null,
     val pendingRoomPrompt: PendingRoomPrompt? = null,
     val pendingLabelPrompt: PendingLabelPrompt? = null,
-    val longPressMenu: LongPressObjectMenuState? = null,
-    val pendingMoveTarget: SelectionTarget? = null,
+    val showOptionsPanel: Boolean = false,
     val editingTarget: SelectionTarget? = null,
     val activeWallUndoConversion: WallUndoConversion? = null,
     val wallMorphAnimation: WallMorphAnimation? = null,
     val infoBannerMessage: String? = null,
     val userRole: com.example.model.CollaboratorRole = com.example.model.CollaboratorRole.OWNER,
     val isReadOnly: Boolean = false,
-    val is3DMode: Boolean = false
+    val is3DMode: Boolean = false,
+    val activeDrawColorArgb: Long? = null,
+    val recentColors: List<Long> = emptyList(),
+    val showDrawingColorPicker: Boolean = false,
+    val showBoardBackgroundPicker: Boolean = false
 ) {
     val singleSelection: SelectionTarget?
         get() = selectedTargets.singleOrNull()

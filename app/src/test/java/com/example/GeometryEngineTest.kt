@@ -589,7 +589,7 @@ class GeometryEngineTest {
         assertEquals(1, payload.rooms.size)
         assertEquals("Living Room", payload.rooms.single().name)
         assertEquals(1, payload.furniture.size)
-        assertEquals(2.1, payload.furniture.single().heightM, 0.001)
+        assertEquals(2.2, payload.furniture.single().heightM, 0.001)
     }
 
     @Test

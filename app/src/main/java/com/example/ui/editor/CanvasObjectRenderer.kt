@@ -24,6 +24,7 @@ import com.example.model.OpeningKind
 import com.example.model.Project
 import com.example.model.SelectionTarget
 import com.example.model.ViewportCamera
+import com.example.ui.theme.BoardBackgroundEngine
 import com.example.ui.theme.DraftingCanvasColors
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -66,6 +67,7 @@ object CanvasObjectRenderer {
 
             val accent = when {
                 isSelected -> canvasColors.selectionAccent
+                opening.colorArgb != null -> Color(opening.colorArgb)
                 opening.kind == OpeningKind.DOOR -> canvasColors.defaultWallOnCanvas
                 else -> canvasColors.windowAccent
             }
@@ -252,7 +254,7 @@ object CanvasObjectRenderer {
 
                 // Base block fill
                 drawRoundRect(
-                    color = baseColor.copy(alpha = 0.18f),
+                    color = baseColor.copy(alpha = item.fillOpacity.coerceIn(0.05f, 1f)),
                     topLeft = topLeft,
                     size = rectSize,
                     cornerRadius = corner
@@ -285,8 +287,20 @@ object CanvasObjectRenderer {
             // Label & exact real-world dimensions inside item when large enough and not overloaded
             val minLabelPx = if (highDensityLod) 56f * densityPx else 34f * densityPx
             if (min(rawW, rawD) >= minLabelPx) {
-                namePaint.color = canvasColors.roomLabelText.toArgb()
-                dimPaint.color = canvasColors.roomAreaText.toArgb()
+                val adaptiveNameColor = BoardBackgroundEngine.readableTextOverFill(
+                    fillColorArgb = item.colorArgb,
+                    fillAlpha = item.fillOpacity,
+                    boardBgColor = canvasColors.canvasBackground,
+                    defaultTextColor = canvasColors.roomLabelText
+                )
+                val adaptiveDimColor = BoardBackgroundEngine.readableTextOverFill(
+                    fillColorArgb = item.colorArgb,
+                    fillAlpha = item.fillOpacity,
+                    boardBgColor = canvasColors.canvasBackground,
+                    defaultTextColor = canvasColors.roomAreaText
+                )
+                namePaint.color = adaptiveNameColor.toArgb()
+                dimPaint.color = adaptiveDimColor.toArgb()
                 val nameLabel = if (item.isLocked) "🔒 ${item.name}" else item.name
                 drawContext.canvas.nativeCanvas.drawText(
                     nameLabel,
@@ -384,12 +398,26 @@ object CanvasObjectRenderer {
                 val inset = min(w, h) * 0.12f
                 drawRect(strokeColor, Offset(x + inset, y + inset), Size(w - inset * 2f, h - inset * 2f), style = stroke)
             }
+            FurnitureCategory.CHAIR -> {
+                // Backrest bar + seat cushion
+                val backH = h * 0.22f
+                drawLine(strokeColor, Offset(x, y + backH), Offset(x + w, y + backH), 1.4f * densityPx)
+                val pad = min(w, h) * 0.12f
+                drawRoundRect(strokeColor, Offset(x + pad, y + backH + pad * 0.5f), Size(w - pad * 2f, h - backH - pad * 1.5f), CornerRadius(2f * densityPx), style = stroke)
+            }
             FurnitureCategory.KITCHEN_UNIT -> {
                 // Countertop edge + 2 burner rings
                 drawLine(strokeColor, Offset(x, y + h * 0.14f), Offset(x + w, y + h * 0.14f), 1.1f * densityPx)
                 val r = min(w * 0.08f, h * 0.18f)
                 drawCircle(strokeColor, radius = r, center = Offset(x + w * 0.25f, y + h * 0.55f), style = stroke)
                 drawCircle(strokeColor, radius = r, center = Offset(x + w * 0.42f, y + h * 0.55f), style = stroke)
+            }
+            FurnitureCategory.WALL_CABINET -> {
+                // Dashed upper wall-mounted cabinet cue + door divider
+                val dash = PathEffect.dashPathEffect(floatArrayOf(5f * densityPx, 4f * densityPx), 0f)
+                val pad = min(w, h) * 0.14f
+                drawRect(strokeColor, Offset(x + pad, y + pad), Size(w - pad * 2f, h - pad * 2f), style = Stroke(width = 1.1f * densityPx, pathEffect = dash))
+                drawLine(strokeColor, Offset(x + w * 0.5f, y), Offset(x + w * 0.5f, y + h), 1.1f * densityPx)
             }
             FurnitureCategory.TOILET -> {
                 // Cistern tank + bowl oval

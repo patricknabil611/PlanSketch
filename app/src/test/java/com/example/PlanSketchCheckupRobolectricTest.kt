@@ -237,7 +237,10 @@ class PlanSketchCheckupRobolectricTest {
 
     @Test
     fun check5And11_offlinePersistenceAcrossReopenSyncQueueDedupVersionHistory20AndTrashRestore(): Unit = runBlocking {
-        // Create & edit offline (no active cloud session)
+        // Signed-in user working offline (no internet) enqueues deduplicated cloud sync
+        syncManager.reportConnectivityChanged(false)
+        syncManager.startForUser(AuthUserInfo("offline-owner", "offline@example.com", "Offline Owner"))
+        delay(30)
         val project = repository.createProject("Offline Apartment")
         val vm = EditorViewModel(project.id, repository, prefs)
         awaitVmLoaded(vm)
@@ -299,6 +302,9 @@ class PlanSketchCheckupRobolectricTest {
                 syncQueueDao = reopenedDb.syncQueueDao(),
                 moshi = moshi
             )
+            reopenedSync.reportConnectivityChanged(false)
+            reopenedSync.startForUser(AuthUserInfo("offline-owner", "offline@example.com", "Offline Owner"))
+            delay(30)
             val reopenedRepo = ProjectRepository(
                 projectDao = reopenedDb.projectDao(),
                 projectVersionDao = reopenedDb.projectVersionDao(),
@@ -318,6 +324,9 @@ class PlanSketchCheckupRobolectricTest {
     @Test
     fun check6_collaboratorRoleChangesRevocationAndViewerReadOnlyEnforcement() = runBlocking {
         val owner = AuthUserInfo(uid = "owner-1", email = "owner@example.com", displayName = "Owner")
+        syncManager.reportConnectivityChanged(false)
+        syncManager.startForUser(owner)
+        delay(30)
         val base = Project(
             id = "shared-proj-1",
             name = "Shared Flat",
@@ -354,6 +363,9 @@ class PlanSketchCheckupRobolectricTest {
         assertTrue(removed.memberProfiles.values.none { it.email == "collab@example.com" })
 
         // Verify Viewer read-only enforcement in EditorViewModel
+        val viewer = AuthUserInfo("viewer-uid", "viewer@example.com", "Viewer")
+        syncManager.startForUser(viewer)
+        delay(30)
         val viewerProject = base.copy(
             id = "viewer-proj-1",
             ownerId = "someone-else",
@@ -362,8 +374,7 @@ class PlanSketchCheckupRobolectricTest {
             memberEmails = listOf("other@example.com", "viewer@example.com"),
             pendingRoles = mapOf("viewer@example.com" to "viewer")
         )
-        repository.saveProject(viewerProject)
-        syncManager.startForUser(AuthUserInfo("viewer-uid", "viewer@example.com", "Viewer"))
+        syncManager.reconcileRemoteProjects(listOf(viewerProject), viewer)
         val viewerVm = EditorViewModel(viewerProject.id, repository, prefs)
         awaitVmLoaded(viewerVm)
 

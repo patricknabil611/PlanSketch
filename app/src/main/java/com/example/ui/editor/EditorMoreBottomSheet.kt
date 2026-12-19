@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -91,6 +92,7 @@ fun EditorMoreBottomSheet(
     onOpenFurnitureLibrary: () -> Unit,
     onStartCalibration: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBoardBackgroundPicker: () -> Unit = {},
     onOpenSummary: () -> Unit,
     onOpenHistory: () -> Unit,
     onRecenterView: () -> Unit,
@@ -192,6 +194,16 @@ fun EditorMoreBottomSheet(
             onClick = {
                 onDismiss()
                 onRecenterView()
+            }
+        ),
+        MoreGridAction(
+            label = "Board",
+            icon = Icons.Outlined.Wallpaper,
+            isActive = false,
+            testTag = "more_board_background_button",
+            onClick = {
+                onDismiss()
+                onOpenBoardBackgroundPicker()
             }
         ),
         MoreGridAction(

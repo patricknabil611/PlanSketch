@@ -6,12 +6,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppPreferencesRepository
 import com.example.data.ProjectRepository
 import com.example.model.AuthUserInfo
+import com.example.model.PlansSortOrder
+import com.example.model.PlansViewMode
 import com.example.model.Project
 import com.example.model.SyncIndicatorState
 import com.example.model.ThemeMode
 import com.example.model.TrashedProject
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -40,13 +44,31 @@ class HomeViewModel(
 
     val syncStatus: StateFlow<SyncIndicatorState> = projectRepository.syncStatus
     val lastSyncError: StateFlow<String?> = projectRepository.lastSyncError
+    val conflictNotice: StateFlow<String?> = projectRepository.conflictNotice
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val viewMode: StateFlow<PlansViewMode> = prefsRepository.plansViewMode
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = PlansViewMode.GRID
+        )
+
+    val sortOrder: StateFlow<PlansSortOrder> = prefsRepository.plansSortOrder
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = PlansSortOrder.LAST_EDITED
+        )
 
     val myProjects: StateFlow<List<Project>> = combine(
         projectRepository.projects,
         projectRepository.activeUser
     ) { all, user ->
         if (user == null) all
-        else all.filter { it.isOwnedBy(user.uid) }
+        else all.filter { it.isLocalOnly || it.isOwnedBy(user.uid) }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -58,7 +80,31 @@ class HomeViewModel(
         projectRepository.activeUser
     ) { all, user ->
         if (user == null) emptyList()
-        else all.filter { !it.isOwnedBy(user.uid) }
+        else all.filter { !it.isLocalOnly && !it.isOwnedBy(user.uid) }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val filteredMyProjects: StateFlow<List<Project>> = combine(
+        myProjects,
+        _searchQuery,
+        sortOrder
+    ) { list, query, sort ->
+        applySearchAndSort(list, query, sort)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val filteredSharedProjects: StateFlow<List<Project>> = combine(
+        sharedProjects,
+        _searchQuery,
+        sortOrder
+    ) { list, query, sort ->
+        applySearchAndSort(list, query, sort)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -78,6 +124,27 @@ class HomeViewModel(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = true
         )
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun toggleViewMode() {
+        val next = if (viewMode.value == PlansViewMode.GRID) PlansViewMode.LIST else PlansViewMode.GRID
+        setViewMode(next)
+    }
+
+    fun setViewMode(mode: PlansViewMode) {
+        viewModelScope.launch {
+            prefsRepository.setPlansViewMode(mode)
+        }
+    }
+
+    fun setSortOrder(order: PlansSortOrder) {
+        viewModelScope.launch {
+            prefsRepository.setPlansSortOrder(order)
+        }
+    }
 
     fun createProject(name: String, onCreated: (String) -> Unit) {
         viewModelScope.launch {
@@ -127,6 +194,10 @@ class HomeViewModel(
         projectRepository.triggerSync()
     }
 
+    fun consumeConflictNotice() {
+        projectRepository.consumeConflictNotice()
+    }
+
     fun cycleThemeMode() {
         val next = when (themeMode.value) {
             ThemeMode.SYSTEM -> ThemeMode.LIGHT
@@ -135,6 +206,30 @@ class HomeViewModel(
         }
         viewModelScope.launch {
             prefsRepository.setThemeMode(next)
+        }
+    }
+
+    private fun applySearchAndSort(
+        list: List<Project>,
+        query: String,
+        sort: PlansSortOrder
+    ): List<Project> {
+        val q = query.trim()
+        val filtered = if (q.isEmpty()) {
+            list
+        } else {
+            list.filter { it.name.contains(q, ignoreCase = true) }
+        }
+        return when (sort) {
+            PlansSortOrder.LAST_EDITED -> filtered.sortedWith(
+                compareByDescending<Project> { it.updatedAt }.thenBy { it.name.lowercase() }
+            )
+            PlansSortOrder.NAME -> filtered.sortedWith(
+                compareBy<Project> { it.name.lowercase() }.thenByDescending { it.updatedAt }
+            )
+            PlansSortOrder.DATE_CREATED -> filtered.sortedWith(
+                compareByDescending<Project> { it.createdAt }.thenBy { it.name.lowercase() }
+            )
         }
     }
 

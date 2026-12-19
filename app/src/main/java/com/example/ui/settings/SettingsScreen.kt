@@ -70,10 +70,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import com.example.BuildConfig
 import com.example.R
 import com.example.geometry.GeometryEngine
 import com.example.model.AngleSnapMode
+import com.example.model.ArchitecturalPalette
+import com.example.model.BoardBackgroundPreset
 import com.example.model.HandednessMode
 import com.example.model.ProjectSettings
 import com.example.model.SnapStep
@@ -82,6 +88,8 @@ import com.example.model.UnitSystem
 import com.example.ui.common.planSketchChipBorder
 import com.example.ui.common.planSketchChipColors
 import com.example.ui.common.planSketchSwitchColors
+import com.example.ui.editor.BoardBackgroundPresetTile
+import com.example.ui.theme.BoardBackgroundEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPlanSketchColors
 import com.example.ui.theme.planSketchInputColors
@@ -106,7 +114,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onStartCalibration: (() -> Unit)? = null,
     onSaveAsGlobalDefaults: (() -> Unit)? = null,
-    onLoadGlobalDefaults: (() -> Unit)? = null
+    onLoadGlobalDefaults: (() -> Unit)? = null,
+    onApplyDefaultHeightsToExisting: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -501,7 +510,12 @@ fun SettingsScreen(
                             onValueChange = { raw ->
                                 heightText = raw
                                 raw.toDoubleOrNull()?.takeIf { it in 500.0..10_000.0 }?.let { v ->
-                                    onUpdateSettings { it.copy(defaultWallHeightMm = v) }
+                                    onUpdateSettings {
+                                        it.copy(
+                                            defaultWallHeightMm = v,
+                                            defaultHeights = it.defaultHeights.copy(ceilingHeightMm = v)
+                                        )
+                                    }
                                 }
                             },
                             label = { Text("Height (3D)") },
@@ -537,6 +551,22 @@ fun SettingsScreen(
                     }
                 }
 
+                // 5b. Default Heights & Elevations (Rooms, Openings, Furniture)
+                DefaultHeightsSettingsCard(
+                    settings = settings,
+                    isProjectScope = isProjectScope,
+                    onUpdateDefaultHeights = { transform ->
+                        onUpdateSettings { current ->
+                            val nextHeights = transform(current.defaultHeights)
+                            current.copy(
+                                defaultWallHeightMm = nextHeights.ceilingHeightMm,
+                                defaultHeights = nextHeights
+                            )
+                        }
+                    },
+                    onApplyToExisting = onApplyDefaultHeightsToExisting
+                )
+
                 // 6. Display Toggles
                 SettingsSectionCard(
                     title = "Canvas Visibility",
@@ -565,6 +595,125 @@ fun SettingsScreen(
                         onCheckedChange = { checked -> onUpdateSettings { it.copy(showGrid = checked) } },
                         testTag = "toggle_grid"
                     )
+                }
+
+                // 6b. Sketching Board Background (per project or global default)
+                SettingsSectionCard(
+                    title = stringResource(R.string.board_bg_title),
+                    icon = Icons.Outlined.Palette
+                ) {
+                    Text(
+                        text = stringResource(R.string.board_bg_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val bgPresets = listOf(
+                        BoardBackgroundPreset.WHITE,
+                        BoardBackgroundPreset.CREAM,
+                        BoardBackgroundPreset.LIGHT_GREY,
+                        BoardBackgroundPreset.MINT,
+                        BoardBackgroundPreset.DARK,
+                        BoardBackgroundPreset.BLUEPRINT
+                    )
+                    bgPresets.chunked(3).forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowPresets.forEach { preset ->
+                                BoardBackgroundPresetTile(
+                                    preset = preset,
+                                    selected = settings.boardBackgroundPreset == preset,
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                boardBackgroundPreset = preset,
+                                                boardBackgroundColorArgb = preset.defaultColorArgb
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    var boardHexInput by remember(settings.boardBackgroundColorArgb) {
+                        mutableStateOf(ArchitecturalPalette.formatHex(settings.boardBackgroundColorArgb))
+                    }
+                    val parsedBoardHex = remember(boardHexInput) { ArchitecturalPalette.parseHex(boardHexInput) }
+                    val previewColors = remember(parsedBoardHex, settings.boardBackgroundColorArgb) {
+                        BoardBackgroundEngine.resolveCanvasColors(
+                            BoardBackgroundPreset.CUSTOM,
+                            parsedBoardHex ?: settings.boardBackgroundColorArgb
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (settings.boardBackgroundPreset == BoardBackgroundPreset.CUSTOM) 2.dp else 1.dp,
+                                    color = if (settings.boardBackgroundPreset == BoardBackgroundPreset.CUSTOM) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outline
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawRect(previewColors.canvasBackground)
+                                val step = size.width / 3f
+                                for (i in 1..2) {
+                                    drawLine(previewColors.gridMinor, Offset(step * i, 0f), Offset(step * i, size.height), 1.4f)
+                                    drawLine(previewColors.gridMinor, Offset(0f, step * i), Offset(size.width, step * i), 1.4f)
+                                }
+                                drawLine(
+                                    previewColors.defaultWallOnCanvas,
+                                    Offset(size.width * 0.22f, size.height * 0.35f),
+                                    Offset(size.width * 0.78f, size.height * 0.35f),
+                                    3.5f
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = boardHexInput,
+                            onValueChange = { if (it.length <= 9) boardHexInput = it.uppercase() },
+                            label = { Text(stringResource(R.string.board_bg_custom_hex)) },
+                            singleLine = true,
+                            isError = boardHexInput.isNotBlank() && parsedBoardHex == null,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = planSketchInputColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_board_bg_hex_input")
+                        )
+                        Button(
+                            onClick = {
+                                parsedBoardHex?.let { customArgb ->
+                                    onUpdateSettings {
+                                        it.copy(
+                                            boardBackgroundPreset = BoardBackgroundPreset.CUSTOM,
+                                            boardBackgroundColorArgb = customArgb
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = parsedBoardHex != null,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_board_bg_hex_apply")
+                        ) {
+                            Text(stringResource(R.string.action_apply))
+                        }
+                    }
                 }
 
                 // 7. Haptics & Layout

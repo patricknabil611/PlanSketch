@@ -4,8 +4,14 @@ import android.content.Context
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +22,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -49,6 +57,7 @@ import com.example.model.Wall
 import com.example.model.WallOpening
 import com.example.ui.editor.EditorScreen
 import com.example.ui.editor.EditorViewModel
+import com.example.ui.editor.FloorPlanCanvas
 import com.example.ui.theme.PlanSketchTheme
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -405,6 +414,9 @@ class SelectionAndLongPressCheckupTest {
     // =========================================================================
     @Test
     fun longPressMenuEditMoveDeleteWallDoorWindowWithUndoPersistenceAndGuards(): Unit = runBlocking {
+        syncManager.reportConnectivityChanged(false)
+        syncManager.startForUser(AuthUserInfo("owner-1", "owner@example.com", "Owner"))
+        delay(30)
         val project = buildRichProject(id = "lp-menu-plan")
         repository.saveProject(project)
         val vm = createEditorVm(project.id)
@@ -414,9 +426,9 @@ class SelectionAndLongPressCheckupTest {
         vm.selectTool(EditorTool.WALL)
         val wallCountBefore = vm.uiState.value.project!!.walls.size
 
-        // Open long-press menu on wall
-        vm.openLongPressMenu(SelectionTarget.WallTarget("w_top"), Offset(300f, 200f))
-        assertNotNull(vm.uiState.value.longPressMenu)
+        // Open compact options panel on wall via double tap
+        vm.openOptionsPanelForTarget(SelectionTarget.WallTarget("w_top"))
+        assertTrue(vm.uiState.value.showOptionsPanel)
         assertEquals(wallCountBefore, vm.uiState.value.project!!.walls.size)
 
         // Edit wall length & thickness
@@ -429,7 +441,7 @@ class SelectionAndLongPressCheckupTest {
         assertEquals(250.0, editedWall.thicknessMm, 0.1)
 
         // Edit door width, height, hinge side, and swing direction
-        vm.openLongPressMenu(SelectionTarget.OpeningTarget("door_1"), Offset(250f, 200f))
+        vm.openOptionsPanelForTarget(SelectionTarget.OpeningTarget("door_1"))
         vm.openEditForTarget(SelectionTarget.OpeningTarget("door_1"))
         vm.updateDoorProperties("door_1", widthMm = 1000.0, heightMm = 2200.0, hingeAtStart = false, swingSide = -1)
         vm.dismissEditDialog()
@@ -440,7 +452,7 @@ class SelectionAndLongPressCheckupTest {
         assertEquals(-1, editedDoor.swingSide)
 
         // Edit window width, height, and sill height
-        vm.openLongPressMenu(SelectionTarget.OpeningTarget("win_1"), Offset(250f, 500f))
+        vm.openOptionsPanelForTarget(SelectionTarget.OpeningTarget("win_1"))
         vm.openEditForTarget(SelectionTarget.OpeningTarget("win_1"))
         vm.updateOpeningProperties("win_1", widthMm = 1600.0, heightMm = 1400.0, sillHeightMm = 750.0)
         vm.dismissEditDialog()
@@ -449,18 +461,15 @@ class SelectionAndLongPressCheckupTest {
         assertEquals(1400.0, editedWin.heightMm, 0.1)
         assertEquals(750.0, editedWin.sillHeightMm, 0.1)
 
-        // Long-press Move -> next drag repositions wall & drops on release
-        vm.openLongPressMenu(SelectionTarget.WallTarget("w_bottom"), Offset(250f, 500f))
-        vm.startMoveFromLongPress(SelectionTarget.WallTarget("w_bottom"))
-        assertEquals(SelectionTarget.WallTarget("w_bottom"), vm.uiState.value.pendingMoveTarget)
+        // Direct drag repositions wall & drops on release
+        vm.selectTool(EditorTool.SELECT)
         vm.beginDragMutation()
         vm.dragWallBody("w_bottom", PointMm(0.0, 400.0), snapToleranceMm = 20.0)
-        vm.completePendingMove()
-        assertNull(vm.uiState.value.pendingMoveTarget)
+        vm.endDragMutation()
         assertEquals(3400.0, vm.uiState.value.project!!.walls.first { it.id == "w_bottom" }.startMm.y, 1.0)
 
-        // Deleting a wall via long-press Delete ALSO deletes its hosted door!
-        vm.openLongPressMenu(SelectionTarget.WallTarget("w_top"), Offset(250f, 200f))
+        // Deleting a wall via options Delete ALSO deletes its hosted door!
+        vm.openOptionsPanelForTarget(SelectionTarget.WallTarget("w_top"))
         vm.deleteTarget(SelectionTarget.WallTarget("w_top"))
         assertTrue(vm.uiState.value.project!!.walls.none { it.id == "w_top" })
         assertTrue("Hosted door must be deleted when its wall is deleted", vm.uiState.value.project!!.openings.none { it.id == "door_1" })
@@ -505,12 +514,14 @@ class SelectionAndLongPressCheckupTest {
         vm.openEditForTarget(SelectionTarget.WallTarget("w_top"))
         assertNull("Locked wall must not open edit dialog", vm.uiState.value.editingTarget)
         vm.updateWallProperties("w_top", "Hacked", 2000.0, 300.0, 0xFF000000)
-        vm.startMoveFromLongPress(SelectionTarget.WallTarget("w_top"))
-        assertNull("Locked wall must not enter move mode", vm.uiState.value.pendingMoveTarget)
+        vm.beginDragMutation()
+        vm.dragWallBody("w_top", PointMm(300.0, 300.0), snapToleranceMm = 20.0)
+        vm.endDragMutation()
         vm.deleteTarget(SelectionTarget.WallTarget("w_top"))
         assertEquals(origWall, vm.uiState.value.project!!.walls.first { it.id == "w_top" })
 
         vm.updateDoorProperties("door_1", 1200.0, 2400.0, false, -1)
+        vm.slideOpeningAlongWall("door_1", PointMm(3200.0, 0.0), 400.0)
         vm.deleteTarget(SelectionTarget.OpeningTarget("door_1"))
         assertEquals(origDoor, vm.uiState.value.project!!.openings.first { it.id == "door_1" })
 
@@ -529,16 +540,17 @@ class SelectionAndLongPressCheckupTest {
         awaitVmLoaded(viewerVm)
         assertTrue(viewerVm.uiState.value.isReadOnly)
 
-        viewerVm.openLongPressMenu(SelectionTarget.WallTarget("w_top"), Offset(200f, 200f))
-        assertNull(viewerVm.uiState.value.longPressMenu)
+        viewerVm.openOptionsPanelForTarget(SelectionTarget.WallTarget("w_top"))
+        assertFalse(viewerVm.uiState.value.showOptionsPanel)
         viewerVm.updateWallProperties("w_top", "ViewerEdit", 2000.0, 300.0, 0xFF000000)
+        viewerVm.dragWallBody("w_top", PointMm(300.0, 300.0), snapToleranceMm = 20.0)
         viewerVm.deleteTarget(SelectionTarget.WallTarget("w_top"))
         assertEquals(4, viewerVm.uiState.value.project!!.walls.size)
         assertEquals(4000.0, viewerVm.uiState.value.project!!.walls.first { it.id == "w_top" }.lengthMm, 0.1)
     }
 
     // =========================================================================
-    // 5. UI Tests: Edit & Delete buttons on selection, Long-Press Menu UI,
+    // 5. UI Tests: Edit & Delete buttons on selection, Edit/Delete-only Long-Press Menu,
     //    Wall/Door/Window Edit Dialogs, and ZERO S Pen UI anywhere
     // =========================================================================
     @Test
@@ -564,63 +576,477 @@ class SelectionAndLongPressCheckupTest {
         // Confirm zero S Pen controls or hints exist
         assertEquals(0, composeRule.onAllNodesWithText("S Pen", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
 
-        // Select a wall -> SelectActionBar displays Edit and Delete buttons
+        // Tap-selecting a wall ONLY selects & highlights — no bar or panel opens
         vm.selectSingleTarget(SelectionTarget.WallTarget("w_top"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action_edit_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("action_delete_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("element_options_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("select_action_bar").assertDoesNotExist()
 
-        // Open 500ms Long-Press Menu UI on w_top -> displays Edit, Move, Delete
-        vm.openLongPressMenu(SelectionTarget.WallTarget("w_top"), Offset(300f, 300f))
+        // Open compact options panel on w_top (as triggered by 3s long-press) -> shows top actions & edits, hides toolbar
+        vm.openOptionsPanelForTarget(SelectionTarget.WallTarget("w_top"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("long_press_menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("long_press_edit").assertIsDisplayed()
-        composeRule.onNodeWithTag("long_press_move").assertIsDisplayed()
-        composeRule.onNodeWithTag("long_press_delete").assertIsDisplayed()
+        composeRule.onNodeWithTag("element_options_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_duplicate_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_copy_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_multiselect_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_lock_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_delete_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_close_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("options_apply_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_wall").assertDoesNotExist()
 
-        // Tap Edit in long-press menu -> opens WallEditDialog, change thickness to 220 mm and Apply
-        composeRule.onNodeWithTag("long_press_edit").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("wall_edit_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("wall_edit_thickness_input").performTextClearance()
-        composeRule.onNodeWithTag("wall_edit_thickness_input").performTextInput("220")
-        composeRule.onNodeWithTag("wall_edit_apply_button").performClick()
+        // Edit wall thickness to 0.22 m (220 mm) and tap Apply
+        composeRule.onNodeWithTag("wall_thickness_input").performScrollTo().performTextClearance()
+        composeRule.onNodeWithTag("wall_thickness_input").performTextInput("0.22")
+        composeRule.onNodeWithTag("options_apply_button").performClick()
         composeRule.waitForIdle()
         assertEquals(220.0, vm.uiState.value.project!!.walls.first { it.id == "w_top" }.thicknessMm, 0.1)
 
-        // Open Door Edit Dialog from Long-Press Menu -> flip hinge & swing and Apply
-        vm.openLongPressMenu(SelectionTarget.OpeningTarget("door_1"), Offset(300f, 300f))
+        // Open options panel on Door -> flip hinge & swing
+        vm.openOptionsPanelForTarget(SelectionTarget.OpeningTarget("door_1"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("long_press_edit").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("door_edit_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("door_edit_hinge_end").performScrollTo().performClick()
-        composeRule.onNodeWithTag("door_edit_swing_neg").performScrollTo().performClick()
-        composeRule.onNodeWithTag("door_edit_apply_button").performClick()
+        composeRule.onNodeWithTag("door_flip_hinge_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("door_flip_swing_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         val updatedDoor = vm.uiState.value.project!!.openings.first { it.id == "door_1" }
         assertFalse(updatedDoor.hingeAtStart)
         assertEquals(-1, updatedDoor.swingSide)
 
-        // Open Window Edit Dialog from Long-Press Menu -> change sill height to 850 mm and Apply
-        vm.openLongPressMenu(SelectionTarget.OpeningTarget("win_1"), Offset(300f, 400f))
+        // Open options panel on Window -> change sill height to 0.85 m (850 mm) and Apply
+        vm.openOptionsPanelForTarget(SelectionTarget.OpeningTarget("win_1"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("long_press_edit").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("window_edit_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("window_edit_sill_input").performTextClearance()
-        composeRule.onNodeWithTag("window_edit_sill_input").performTextInput("850")
-        composeRule.onNodeWithTag("window_edit_apply_button").performClick()
+        composeRule.onNodeWithTag("opening_sill_input").performScrollTo().performTextClearance()
+        composeRule.onNodeWithTag("opening_sill_input").performTextInput("0.85")
+        composeRule.onNodeWithTag("options_apply_button").performClick()
         composeRule.waitForIdle()
         assertEquals(850.0, vm.uiState.value.project!!.openings.first { it.id == "win_1" }.sillHeightMm, 0.1)
 
-        // Lock w_top -> long-press menu disables Edit, Move, and Delete
-        vm.selectSingleTarget(SelectionTarget.WallTarget("w_top"))
-        vm.toggleLockSelected()
-        vm.openLongPressMenu(SelectionTarget.WallTarget("w_top"), Offset(300f, 300f))
+        // Lock w_top -> delete & edit are blocked by lock guard
+        vm.openOptionsPanelForTarget(SelectionTarget.WallTarget("w_top"))
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("long_press_edit").assertIsNotEnabled()
-        composeRule.onNodeWithTag("long_press_move").assertIsNotEnabled()
-        composeRule.onNodeWithTag("long_press_delete").assertIsNotEnabled()
+        composeRule.onNodeWithTag("options_lock_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("options_delete_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Locked wall must not be deleted", vm.uiState.value.project!!.walls.any { it.id == "w_top" })
+    }
+
+    // =========================================================================
+    // 6. Direct Touch Drag on ALL 8 Element Types (No Long-Press Needed),
+    //    Drag > 8dp + Pause While Holding Never Opens Menu,
+    //    Stationary 500ms Long-Press on Every Element in Any Tool Draws Nothing
+    // =========================================================================
+    private fun buildSpacedEightElementProject(id: String): Project {
+        val walls = listOf(
+            Wall(id = "w_top", startMm = PointMm(0.0, 0.0), endMm = PointMm(4000.0, 0.0), thicknessMm = 150.0),
+            Wall(id = "w_right", startMm = PointMm(4000.0, 0.0), endMm = PointMm(4000.0, 3000.0), thicknessMm = 150.0),
+            Wall(id = "w_bottom", startMm = PointMm(4000.0, 3000.0), endMm = PointMm(0.0, 3000.0), thicknessMm = 150.0),
+            Wall(id = "w_left", startMm = PointMm(0.0, 3000.0), endMm = PointMm(0.0, 0.0), thicknessMm = 150.0)
+        )
+        val openings = listOf(
+            WallOpening(id = "door_1", wallId = "w_top", kind = OpeningKind.DOOR, offsetAlongWallMm = 1000.0, widthMm = 900.0),
+            WallOpening(id = "win_1", wallId = "w_bottom", kind = OpeningKind.WINDOW, offsetAlongWallMm = 2000.0, widthMm = 1200.0)
+        )
+        val rooms = listOf(
+            PlanRoom(
+                id = "room_1",
+                name = "Living Room",
+                polygonMm = listOf(PointMm(0.0, 0.0), PointMm(4000.0, 0.0), PointMm(4000.0, 3000.0), PointMm(0.0, 3000.0))
+            )
+        )
+        val furniture = listOf(
+            FurnitureItem(
+                id = "furn_1",
+                category = FurnitureCategory.SOFA,
+                name = "Sofa",
+                centerMm = PointMm(1200.0, 1200.0),
+                widthMm = 900.0,
+                depthMm = 600.0
+            )
+        )
+        val labels = listOf(
+            PlanLabel(id = "lbl_1", text = "Entry", positionMm = PointMm(3000.0, 900.0))
+        )
+        val dimensions = listOf(
+            DimensionLine(id = "dim_1", startMm = PointMm(500.0, 4200.0), endMm = PointMm(3500.0, 4200.0))
+        )
+        val notes = listOf(
+            FreehandNote(
+                id = "note_1",
+                pointsMm = listOf(
+                    StrokePointMm(600.0, -1000.0, 0.5f),
+                    StrokePointMm(1800.0, -1000.0, 0.5f),
+                    StrokePointMm(3000.0, -1000.0, 0.5f)
+                )
+            )
+        )
+        return Project(
+            id = id,
+            name = "Eight Element Drag Plan",
+            walls = walls,
+            openings = openings,
+            rooms = rooms,
+            furniture = furniture,
+            labels = labels,
+            dimensions = dimensions,
+            freehandNotes = notes,
+            settings = ProjectSettings(unitSystem = UnitSystem.M, dimensionDecimals = 2)
+        )
+    }
+
+    @Test
+    fun directDragAllEightElementTypesDragPauseNeverOpensMenuAndLongPressWorksInEveryTool(): Unit = runBlocking {
+        val project = buildSpacedEightElementProject(id = "touch-gesture-plan")
+        repository.saveProject(project)
+        val vm = createEditorVm(project.id)
+        awaitVmLoaded(vm)
+
+        val fixedCamera = ViewportCamera(centerMmX = 2000.0, centerMmY = 1600.0, scalePxPerMm = 0.07f)
+        var measuredCanvasSize = IntSize.Zero
+        var densityPx = 1f
+
+        composeRule.setContent {
+            densityPx = LocalDensity.current.density
+            val state by vm.uiState.collectAsState()
+            val proj = state.project ?: return@setContent
+            PlanSketchTheme(themeMode = ThemeMode.LIGHT) {
+                Box(modifier = Modifier.size(420.dp, 620.dp)) {
+                    var localCanvasSize by remember { mutableStateOf(IntSize.Zero) }
+                    FloorPlanCanvas(
+                        project = proj,
+                        camera = fixedCamera,
+                        activeTool = state.activeTool,
+                        selectedTargets = state.selectedTargets,
+                        isMultiSelectMode = state.isMultiSelectMode,
+                        isReadOnly = state.isReadOnly,
+                        activeGuides = state.activeGuides,
+                        dimensionAnchorMm = state.dimensionAnchorMm,
+                        calibrationPoint1Mm = state.calibrationPoint1Mm,
+                        pendingCalibrationPrompt = state.pendingCalibrationPrompt,
+                        wallMorphAnimation = state.wallMorphAnimation,
+                        onCameraChange = {},
+                        onCanvasSizeMeasured = {
+                            localCanvasSize = it
+                            measuredCanvasSize = it
+                        },
+                        onWallStrokeFinished = { pts, tol -> vm.commitWallStroke(pts, tol) },
+                        onFreehandStrokeFinished = { pts -> vm.commitFreehandNote(pts) },
+                        onDoorTap = { pt, tol -> vm.placeOpeningOnWallAt(OpeningKind.DOOR, pt, tol) },
+                        onWindowTap = { pt, tol -> vm.placeOpeningOnWallAt(OpeningKind.WINDOW, pt, tol) },
+                        onRoomTap = { pt -> vm.onRoomToolTap(pt) },
+                        onDimensionTap = { pt, tol -> vm.onDimensionToolTap(pt, tol) },
+                        onCalibrationTap = { pt, tol -> vm.onCalibrationTap(pt, tol) },
+                        onLabelTap = { pt -> vm.onLabelToolTap(pt) },
+                        onEraseAt = { pt, tol -> vm.eraseAt(pt, tol) },
+                        onEraseGestureEnd = vm::resetEraserGesture,
+                        onSelectAt = { pt, tol -> vm.selectAt(pt, tol) },
+                        onCycleSelectionAt = { pt, tol -> vm.cycleSelectionAt(pt, tol) },
+                        onSelectMarquee = { rect -> vm.selectMarquee(rect) },
+                        onBeginDrag = vm::beginDragMutation,
+                        onDragWallEndpoint = vm::dragWallEndpoint,
+                        onDragDimensionEndpoint = vm::dragDimensionEndpoint,
+                        onDragDimensionBody = vm::dragDimensionBody,
+                        onDragWallBody = vm::dragWallBody,
+                        onSlideOpening = vm::slideOpeningAlongWall,
+                        onDragFurnitureTo = vm::dragFurnitureTo,
+                        onResizeFurniture = vm::resizeFurnitureWithHandle,
+                        onRotateFurniture = vm::rotateFurnitureWithHandle,
+                        onDragLabel = vm::dragLabel,
+                        onDragFreehandNote = vm::dragFreehandNote,
+                        onDragRoom = vm::dragRoom,
+                        onDragSelectedGroup = vm::dragSelectedGroup,
+                        onEndDrag = vm::endDragMutation,
+                        onCancelDrag = vm::cancelDragMutation,
+                        onDoubleTapObject = { target, _ -> vm.openOptionsPanelForTarget(target) }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertTrue(measuredCanvasSize.width > 100 && measuredCanvasSize.height > 100)
+
+        fun toScreen(pt: PointMm): Offset = fixedCamera.worldToScreen(
+            pt,
+            measuredCanvasSize.width.toFloat(),
+            measuredCanvasSize.height.toFloat()
+        )
+        val dragStepPx = 28f * densityPx // clearly > 8dp at any density
+        val canvas = composeRule.onNodeWithTag("floor_plan_canvas")
+
+        // Switch to SELECT tool and directly drag ALL 8 element types immediately without any long-press
+        vm.selectTool(EditorTool.SELECT)
+        composeRule.waitForIdle()
+
+        // 1. Wall direct drag (touch w_top away from door_1, drag up -> connected corners & door follow)
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val wallStart = toScreen(PointMm(3000.0, 0.0))
+        val wallOrigY = vm.uiState.value.project!!.walls.first { it.id == "w_top" }.startMm.y
+        canvas.performTouchInput {
+            down(wallStart)
+            moveBy(Offset(0f, -dragStepPx))
+            up()
+        }
+        composeRule.waitForIdle()
+        val movedWall = vm.uiState.value.project!!.walls.first { it.id == "w_top" }
+        assertTrue("Wall must move immediately on drag", movedWall.startMm.y < wallOrigY - 100.0)
+        assertEquals("Connected right wall corner stays attached", movedWall.endMm.y, vm.uiState.value.project!!.walls.first { it.id == "w_right" }.startMm.y, 1.0)
+        assertFalse("Release after drag must not open options panel", vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 2. Door direct drag (slides along w_top immediately)
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val doorStart = toScreen(PointMm(1000.0, 0.0))
+        val doorOrigOffset = vm.uiState.value.project!!.openings.first { it.id == "door_1" }.offsetAlongWallMm
+        canvas.performTouchInput {
+            down(doorStart)
+            moveBy(Offset(dragStepPx, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Door must slide immediately on drag",
+            vm.uiState.value.project!!.openings.first { it.id == "door_1" }.offsetAlongWallMm > doorOrigOffset + 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 3. Window direct drag (slides along w_bottom immediately)
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val winStart = toScreen(PointMm(2000.0, 3000.0))
+        val winOrigOffset = vm.uiState.value.project!!.openings.first { it.id == "win_1" }.offsetAlongWallMm
+        canvas.performTouchInput {
+            down(winStart)
+            moveBy(Offset(-dragStepPx, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertNotEquals(
+            "Window must slide immediately on drag",
+            winOrigOffset,
+            vm.uiState.value.project!!.openings.first { it.id == "win_1" }.offsetAlongWallMm,
+            50.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 4. Furniture direct drag
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val furnStart = toScreen(PointMm(1200.0, 1200.0))
+        val furnOrigX = vm.uiState.value.project!!.furniture.first { it.id == "furn_1" }.centerMm.x
+        canvas.performTouchInput {
+            down(furnStart)
+            moveBy(Offset(dragStepPx, dragStepPx))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Furniture must move immediately on drag",
+            vm.uiState.value.project!!.furniture.first { it.id == "furn_1" }.centerMm.x > furnOrigX + 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 5. Label direct drag
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val lblStart = toScreen(PointMm(3000.0, 900.0))
+        val lblOrigY = vm.uiState.value.project!!.labels.first { it.id == "lbl_1" }.positionMm.y
+        canvas.performTouchInput {
+            down(lblStart)
+            moveBy(Offset(0f, dragStepPx))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Label must move immediately on drag",
+            vm.uiState.value.project!!.labels.first { it.id == "lbl_1" }.positionMm.y > lblOrigY + 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 6. Dimension direct drag
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val dimStart = toScreen(PointMm(2000.0, 4200.0))
+        val dimOrigY = vm.uiState.value.project!!.dimensions.first { it.id == "dim_1" }.startMm.y
+        canvas.performTouchInput {
+            down(dimStart)
+            moveBy(Offset(0f, dragStepPx))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Dimension must move immediately on drag",
+            vm.uiState.value.project!!.dimensions.first { it.id == "dim_1" }.startMm.y > dimOrigY + 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 7. Freehand line direct drag
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val noteStart = toScreen(PointMm(1800.0, -1000.0))
+        val noteOrigY = vm.uiState.value.project!!.freehandNotes.first { it.id == "note_1" }.pointsMm.first().y
+        canvas.performTouchInput {
+            down(noteStart)
+            moveBy(Offset(0f, -dragStepPx))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Freehand line must move immediately on drag",
+            vm.uiState.value.project!!.freehandNotes.first { it.id == "note_1" }.pointsMm.first().y < noteOrigY - 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // 8. Room direct drag (touch open interior of room_1 away from furniture/label)
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val roomStart = toScreen(PointMm(2500.0, 2100.0))
+        val roomOrigX = vm.uiState.value.project!!.rooms.first { it.id == "room_1" }.polygonMm.first().x
+        canvas.performTouchInput {
+            down(roomStart)
+            moveBy(Offset(dragStepPx, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Room must move immediately on drag",
+            vm.uiState.value.project!!.rooms.first { it.id == "room_1" }.polygonMm.first().x > roomOrigX + 100.0
+        )
+        assertFalse(vm.uiState.value.showOptionsPanel)
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // --- Drag > 8dp, then PAUSE motionless >= 3500ms while still holding, then release ---
+        // Options panel MUST NEVER open while holding or on release!
+        vm.clearSelection()
+        composeRule.waitForIdle()
+        val pauseDragStart = toScreen(PointMm(1200.0, 1200.0)) // furn_1
+        val furnBeforePauseDrag = vm.uiState.value.project!!.furniture.first { it.id == "furn_1" }.centerMm
+        canvas.performTouchInput {
+            down(pauseDragStart)
+            moveBy(Offset(dragStepPx, 0f))
+        }
+        composeRule.mainClock.advanceTimeBy(3500L)
+        composeRule.waitForIdle()
+        assertFalse("Pausing while holding after moving > 8dp must NEVER open options panel", vm.uiState.value.showOptionsPanel)
+        canvas.performTouchInput {
+            up()
+        }
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.waitForIdle()
+        assertFalse("Releasing after drag-and-pause must only drop element, never open options panel", vm.uiState.value.showOptionsPanel)
+        assertTrue(
+            "Element stays dropped at its new position",
+            vm.uiState.value.project!!.furniture.first { it.id == "furn_1" }.centerMm.x > furnBeforePauseDrag.x + 100.0
+        )
+        vm.undo()
+        composeRule.waitForIdle()
+
+        // --- Double tap on ALL 8 element types in non-Select tool (WALL) ---
+        // Must open options panel on the exact element and draw NOTHING!
+        vm.selectTool(EditorTool.WALL)
+        composeRule.waitForIdle()
+        val wallCountBeforeDt = vm.uiState.value.project!!.walls.size
+        val noteCountBeforeDt = vm.uiState.value.project!!.freehandNotes.size
+
+        val allElementTestPoints: List<Pair<SelectionTarget, PointMm>> = listOf(
+            SelectionTarget.WallTarget("w_top") to PointMm(3000.0, 0.0),
+            SelectionTarget.OpeningTarget("door_1") to PointMm(1000.0, 0.0),
+            SelectionTarget.OpeningTarget("win_1") to PointMm(2000.0, 3000.0),
+            SelectionTarget.RoomTarget("room_1") to PointMm(2500.0, 2100.0),
+            SelectionTarget.FurnitureTarget("furn_1") to PointMm(1200.0, 1200.0),
+            SelectionTarget.LabelTarget("lbl_1") to PointMm(3000.0, 900.0),
+            SelectionTarget.DimensionTarget("dim_1") to PointMm(2000.0, 4200.0),
+            SelectionTarget.NoteTarget("note_1") to PointMm(1800.0, -1000.0)
+        )
+
+        for ((expectedTarget, ptMm) in allElementTestPoints) {
+            val screenPt = toScreen(ptMm)
+            canvas.performTouchInput {
+                down(screenPt)
+                up()
+            }
+            composeRule.mainClock.advanceTimeBy(80L)
+            canvas.performTouchInput {
+                down(screenPt)
+                up()
+            }
+            composeRule.waitForIdle()
+
+            assertTrue("Double tap must open options panel for $expectedTarget", vm.uiState.value.showOptionsPanel)
+            assertEquals("Double tap must select $expectedTarget", setOf(expectedTarget), vm.uiState.value.selectedTargets)
+            assertEquals("Double tap in WALL tool must draw nothing", wallCountBeforeDt, vm.uiState.value.project!!.walls.size)
+            assertEquals(noteCountBeforeDt, vm.uiState.value.project!!.freehandNotes.size)
+
+            vm.closeOptionsPanel()
+            composeRule.waitForIdle()
+        }
+    }
+
+    // =========================================================================
+    // 7. New Plan Open: ZERO Popups, While Error Messages & Undo Notices Still Work
+    // =========================================================================
+    @Test
+    fun openingNewPlanShowsNoPopupWhileErrorMessagesAndUndoNoticesStillWork(): Unit = runBlocking {
+        // Even with fresh user preferences (hintsDismissed = false), opening a new plan must show NO popup!
+        prefsRepository.setHintsDismissed(false)
+        val created = repository.createProject("Brand New Plan")
+        val vm = createEditorVm(created.id)
+        awaitVmLoaded(vm)
+
+        composeRule.setContent {
+            PlanSketchTheme(themeMode = ThemeMode.LIGHT) {
+                Box(modifier = Modifier.size(411.dp, 891.dp)) {
+                    EditorScreen(
+                        viewModel = vm,
+                        onOpenShare = {},
+                        onNavigateBack = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Check immediately and across 0..3 seconds that no popup appears or auto-dismisses
+        for (stepMs in listOf(0L, 500L, 1500L, 2500L)) {
+            if (stepMs > 0L) {
+                composeRule.mainClock.advanceTimeBy(stepMs)
+                composeRule.waitForIdle()
+            }
+            assertFalse("Quick-start hints card must not auto-open", vm.uiState.value.showFirstLaunchHints)
+            assertNull("No transient popup message on opening a new plan", vm.uiState.value.infoBannerMessage)
+            composeRule.onNodeWithTag("empty_canvas_guide").assertDoesNotExist()
+            composeRule.onNodeWithTag("first_launch_hints_card").assertDoesNotExist()
+        }
+
+        // Verify error messages still appear when an invalid action is attempted
+        vm.selectTool(EditorTool.ROOM)
+        vm.onRoomToolTap(PointMm(500.0, 500.0))
+        composeRule.waitForIdle()
+        assertEquals("Tap inside a closed wall loop to create a room", vm.uiState.value.infoBannerMessage)
+
+        // Verify undo notice still appears when sketching a wall
+        vm.selectTool(EditorTool.WALL)
+        vm.commitWallStroke(
+            rawPoints = listOf(StrokePointMm(0.0, 0.0, 0.5f), StrokePointMm(2500.0, 0.0, 0.5f)),
+            endpointSnapToleranceMm = 120.0
+        )
+        composeRule.waitForIdle()
+        assertNotNull("Undo notice must remain active after sketching a wall", vm.uiState.value.activeWallUndoConversion)
+        composeRule.onNodeWithTag("wall_undo_toast").assertIsDisplayed()
     }
 }

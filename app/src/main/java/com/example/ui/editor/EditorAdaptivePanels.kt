@@ -1,12 +1,5 @@
 package com.example.ui.editor
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,11 +36,13 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LinearScale
 import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SensorDoor
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Window
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.Draw
@@ -107,7 +101,10 @@ fun EditorLeftToolRail(
     isVersionHistoryOpen: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
+    activeDrawColorArgb: Long? = null,
     onSelectTool: (EditorTool) -> Unit,
+    onOpenDrawingColorPicker: () -> Unit = {},
+    onOpenBoardBackgroundPicker: () -> Unit = {},
     onOpenFurnitureLibrary: () -> Unit,
     onStartCalibration: () -> Unit,
     onToggleVersionHistory: () -> Unit,
@@ -216,6 +213,20 @@ fun EditorLeftToolRail(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
+            RailToolItem(
+                label = stringResource(R.string.tool_color),
+                icon = Icons.Outlined.Palette,
+                selected = activeDrawColorArgb != null,
+                onClick = onOpenDrawingColorPicker,
+                testTag = "tool_drawing_color"
+            )
+            RailToolItem(
+                label = "Board",
+                icon = Icons.Outlined.Wallpaper,
+                selected = false,
+                onClick = onOpenBoardBackgroundPicker,
+                testTag = "rail_board_background_button"
+            )
             RailToolItem(
                 label = "History",
                 icon = Icons.Outlined.History,
@@ -419,85 +430,6 @@ fun PhoneOneHandedQuickBar(
                         contentDescription = stringResource(R.string.cd_toggle_3d),
                         tint = if (is3DMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Non-blocking center empty-state overlay shown only when a floor plan has zero geometry.
- * Automatically animates away as soon as the user draws their first wall or places an item.
- */
-@Composable
-fun EmptyCanvasGuideOverlay(
-    visible: Boolean,
-    onStartWallTool: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + scaleIn(
-            initialScale = 0.94f,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-        ),
-        exit = fadeOut() + scaleOut(targetScale = 0.95f),
-        modifier = modifier
-    ) {
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            modifier = Modifier
-                .padding(start = 24.dp, end = 24.dp, top = 64.dp, bottom = 12.dp)
-                .widthIn(max = 360.dp)
-                .testTag("empty_canvas_guide")
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Architecture,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.empty_canvas_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = stringResource(R.string.empty_canvas_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Button(
-                    onClick = onStartWallTool,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Rounded.LinearScale, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.empty_project_sketch_first_wall))
                 }
             }
         }

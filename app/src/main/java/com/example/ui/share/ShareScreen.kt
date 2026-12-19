@@ -78,7 +78,8 @@ import kotlinx.coroutines.launch
 fun ShareScreen(
     projectId: String,
     repository: ProjectRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRequestSignIn: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -169,7 +170,55 @@ fun ShareScreen(
                 .imePadding()
                 .navigationBarsPadding()
         ) {
-            if (!hasLoadedProject && currentProject == null) {
+            if (activeUser == null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp)
+                        .testTag("share_requires_signin_card")
+                ) {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                        modifier = Modifier.widthIn(max = 420.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.share_requires_signin_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(R.string.share_requires_signin_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onRequestSignIn,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("share_screen_sign_in_button")
+                            ) {
+                                Text(stringResource(R.string.auth_google_button))
+                            }
+                        }
+                    }
+                }
+            } else if (!hasLoadedProject && currentProject == null) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier

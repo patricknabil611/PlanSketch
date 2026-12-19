@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,196 +82,6 @@ import com.example.model.Wall
 import com.example.ui.theme.planSketchInputColors
 import kotlin.math.roundToInt
 
-/**
- * Compact floating menu shown next to a wall, door, or window after a 500ms long-press.
- * Offers Edit, Move, and Delete actions with 48dp touch targets and respects locks.
- */
-@Composable
-fun ObjectLongPressMenu(
-    menuState: LongPressObjectMenuState,
-    project: Project,
-    canvasSize: IntSize,
-    onEdit: () -> Unit,
-    onMove: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val density = LocalDensity.current
-    val (title, isLocked) = remember(menuState.target, project) {
-        when (val t = menuState.target) {
-            is SelectionTarget.WallTarget -> {
-                val wall = project.walls.firstOrNull { it.id == t.wallId }
-                val label = wall?.name?.takeIf { it.isNotBlank() } ?: "Wall"
-                label to (wall?.isLocked == true)
-            }
-            is SelectionTarget.OpeningTarget -> {
-                val opening = project.openings.firstOrNull { it.id == t.openingId }
-                val label = if (opening?.kind == OpeningKind.WINDOW) "Window" else "Door"
-                label to (opening?.isLocked == true)
-            }
-            else -> "Object" to false
-        }
-    }
-
-    val menuWidthPx = with(density) { 248.dp.toPx() }
-    val menuHeightPx = with(density) { 104.dp.toPx() }
-    val marginPx = with(density) { 12.dp.toPx() }
-    val offsetAbovePx = with(density) { 18.dp.toPx() }
-
-    val maxLeft = (canvasSize.width - menuWidthPx - marginPx).coerceAtLeast(marginPx)
-    val leftPx = (menuState.anchorScreenPx.x - menuWidthPx * 0.5f).coerceIn(marginPx, maxLeft)
-    val preferredTop = menuState.anchorScreenPx.y - menuHeightPx - offsetAbovePx
-    val fallbackBottom = menuState.anchorScreenPx.y + offsetAbovePx
-    val maxTop = (canvasSize.height - menuHeightPx - marginPx).coerceAtLeast(marginPx)
-    val topPx = (if (preferredTop >= marginPx) preferredTop else fallbackBottom).coerceIn(marginPx, maxTop)
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            )
-            .testTag("long_press_menu_backdrop")
-    ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 10.dp,
-            modifier = Modifier
-                .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
-                .widthIn(min = 220.dp, max = 276.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-                .testTag("long_press_menu")
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isLocked) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Locked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LongPressMenuActionButton(
-                        icon = Icons.Outlined.Edit,
-                        label = stringResource(R.string.action_edit),
-                        enabled = !isLocked,
-                        isDestructive = false,
-                        onClick = onEdit,
-                        tag = "long_press_edit"
-                    )
-                    LongPressMenuActionButton(
-                        icon = Icons.Outlined.OpenWith,
-                        label = stringResource(R.string.action_move),
-                        enabled = !isLocked,
-                        isDestructive = false,
-                        onClick = onMove,
-                        tag = "long_press_move"
-                    )
-                    LongPressMenuActionButton(
-                        icon = Icons.Outlined.Delete,
-                        label = stringResource(R.string.action_delete),
-                        enabled = !isLocked,
-                        isDestructive = true,
-                        onClick = onDelete,
-                        tag = "long_press_delete"
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LongPressMenuActionButton(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    isDestructive: Boolean,
-    onClick: () -> Unit,
-    tag: String
-) {
-    val containerColor = when {
-        !enabled -> MaterialTheme.colorScheme.surfaceContainerLow
-        isDestructive -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-    }
-    val contentColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        isDestructive -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .testTag(tag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor,
-                maxLines = 1
-            )
-        }
-    }
-}
 
 /**
  * Focused Wall Edit Dialog: edits length (in active project unit system) and thickness (mm),
@@ -377,7 +186,7 @@ fun WallEditDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (validLen && validThick && parsedThickMm != null) {
+                    if (validLen && validThick) {
                         onApply(name, parsedLenMm, parsedThickMm, colorArgb)
                     }
                 },
@@ -544,7 +353,7 @@ fun DoorEditDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isValid && widthVal != null && heightVal != null) {
+                    if (isValid) {
                         onApply(widthVal, heightVal, hingeAtStart, swingSide)
                     }
                 },
@@ -663,7 +472,7 @@ fun WindowEditDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isValid && widthVal != null && heightVal != null && sillVal != null) {
+                    if (isValid) {
                         onApply(widthVal, heightVal, sillVal)
                     }
                 },
@@ -777,7 +586,7 @@ fun GenericObjectEditDialog(
                 confirmButton = {
                     Button(
                         onClick = {
-                            if (valid && wVal != null && dVal != null && rVal != null) {
+                            if (valid) {
                                 onUpdateFurniture(item.id, name, wVal, dVal, rVal, colorArgb)
                                 onDismiss()
                             }

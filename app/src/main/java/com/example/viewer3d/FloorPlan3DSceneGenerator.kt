@@ -5,10 +5,12 @@ import com.example.extensions.FloorPlan3DSceneBuilder
 import com.example.extensions.FloorPlan3DSceneSpec
 import com.example.extensions.FloorSlabSpec
 import com.example.geometry.GeometryEngine
+import com.example.geometry.HeightValidationEngine
 import com.example.model.ArchitecturalPalette
 import com.example.model.FurnitureCategory
 import com.example.model.OpeningKind
 import com.example.model.Project
+import com.example.model.ProjectSettings
 import com.example.model.Wall
 import com.example.model.WallOpening
 import com.squareup.moshi.Moshi
@@ -20,8 +22,9 @@ import kotlin.math.min
 
 /**
  * Pure, deterministic 2D-to-3D architectural geometry generator.
- * Always regenerates the 3D scene directly from the 2D millimetre Project model so 2D and 3D
- * never disagree.
+ * Always regenerates the 3D scene directly from the 2D millimetre Project model
+ * using real per-room ceiling heights, per-wall heights/overrides, opening elevations,
+ * and per-item heights & floor elevations so 2D and 3D never disagree.
  */
 object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
 
@@ -43,12 +46,13 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             projectId = project.id,
             defaultCeilingHeightMm = ceilingHeightMm,
             walls = project.walls.map { w ->
+                val resolvedH = HeightValidationEngine.resolveWallEffectiveHeightMm(w, project.rooms, project.settings)
                 ExtrudedWallSpec(
                     wallId = w.id,
                     startMm = w.startMm,
                     endMm = w.endMm,
                     thicknessMm = w.thicknessMm,
-                    heightMm = ceilingHeightMm,
+                    heightMm = resolvedH,
                     colorArgb = w.colorArgb
                 )
             },
@@ -64,24 +68,29 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
         )
     }
 
-    fun defaultFurnitureHeightMm(category: FurnitureCategory): Double = when (category) {
-        FurnitureCategory.BED -> 550.0
-        FurnitureCategory.SOFA -> 820.0
-        FurnitureCategory.DINING_TABLE -> 750.0
-        FurnitureCategory.KITCHEN_UNIT -> 900.0
-        FurnitureCategory.TOILET -> 780.0
-        FurnitureCategory.SINK -> 850.0
-        FurnitureCategory.BATH -> 580.0
-        FurnitureCategory.WARDROBE -> 2100.0
-    }
+    fun defaultFurnitureHeightMm(category: FurnitureCategory): Double = category.defaultHeightMm
 
     fun toJson(project: Project): String {
         return payloadAdapter.toJson(generatePayload(project))
     }
 
+    private fun formatHeightAndElevLabel(
+        heightMm: Double,
+        elevationMm: Double,
+        settings: ProjectSettings
+    ): String {
+        val h = GeometryEngine.formatLength(heightMm, settings.unitSystem, settings.dimensionDecimals)
+        return if (elevationMm > 1.0) {
+            val e = GeometryEngine.formatLength(elevationMm, settings.unitSystem, settings.dimensionDecimals)
+            "H $h · E $e"
+        } else {
+            "H $h"
+        }
+    }
+
     fun generatePayload(project: Project): Scene3DPayload {
-        val wallHeightMm = project.settings.defaultWallHeightMm.coerceIn(1800.0, 6000.0)
-        val wallHeightM = wallHeightMm * MM_TO_M
+        val defaultCeilingMm = HeightValidationEngine.resolveProjectDefaultCeilingMm(project.settings)
+        val defaultWallHeightM = defaultCeilingMm * MM_TO_M
 
         // Compute world bounds in metres to center the plan cleanly around (0, 0)
         var minX = Double.POSITIVE_INFINITY
@@ -122,10 +131,16 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
         val windows = mutableListOf<Window3D>()
 
         for (wall in project.walls) {
+            val effectiveWallHeightMm = HeightValidationEngine.resolveWallEffectiveHeightMm(
+                wall = wall,
+                rooms = project.rooms,
+                settings = project.settings
+            ).coerceAtLeast(100.0)
             buildWallWithOpenings(
                 wall = wall,
                 openings = openingsByWall[wall.id].orEmpty(),
-                wallHeightMm = wallHeightMm,
+                wallHeightMm = effectiveWallHeightMm,
+                settings = project.settings,
                 originX = originX,
                 originZ = originZ,
                 outBlocks = wallBlocks,
@@ -138,6 +153,12 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             if (room.polygonMm.size < 3) return@mapNotNull null
             val areaSqM = GeometryEngine.polygonAreaSqM(room.polygonMm)
             val centerMm = GeometryEngine.polygonVisualCenterMm(room.polygonMm)
+            val ceilingMm = room.ceilingHeightMm.coerceAtLeast(100.0)
+            val ceilingFormatted = GeometryEngine.formatLength(
+                ceilingMm,
+                project.settings.unitSystem,
+                project.settings.dimensionDecimals
+            )
             RoomSlab3D(
                 id = room.id,
                 name = room.name.ifBlank { "Room" },
@@ -154,22 +175,28 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
                 },
                 colorHex = roomFloorColorHex(room.colorArgb),
                 labelX = centerMm.x * MM_TO_M - originX,
-                labelZ = centerMm.y * MM_TO_M - originZ
+                labelZ = centerMm.y * MM_TO_M - originZ,
+                ceilingHeightM = ceilingMm * MM_TO_M,
+                heightLabel = "Ceiling $ceilingFormatted"
             )
         }
 
         val furniture = project.furniture.map { item ->
+            val hMm = item.heightMm.coerceAtLeast(20.0)
+            val eMm = item.elevationMm.coerceAtLeast(0.0)
             Furniture3D(
                 id = item.id,
                 category = item.category.name,
                 name = item.name,
                 cx = item.centerMm.x * MM_TO_M - originX,
                 cz = item.centerMm.y * MM_TO_M - originZ,
-                widthM = (item.widthMm * MM_TO_M).coerceAtLeast(0.1),
-                depthM = (item.depthMm * MM_TO_M).coerceAtLeast(0.1),
-                heightM = defaultFurnitureHeightMm(item.category) * MM_TO_M,
+                widthM = (item.widthMm * MM_TO_M).coerceAtLeast(0.08),
+                depthM = (item.depthMm * MM_TO_M).coerceAtLeast(0.08),
+                heightM = hMm * MM_TO_M,
+                elevationM = eMm * MM_TO_M,
                 rotationRad = -Math.toRadians(item.rotationDeg.toDouble()),
-                colorHex = argbToOpaqueHex(item.colorArgb)
+                colorHex = argbToOpaqueHex(item.colorArgb),
+                heightLabel = formatHeightAndElevLabel(hMm, eMm, project.settings)
             )
         }
 
@@ -189,9 +216,14 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             Quadruple(0.0, (spanM * 0.22).coerceAtLeast(1.2), 0.0, -1.0)
         }
 
+        val maxWallHeightM = max(
+            defaultWallHeightM,
+            wallBlocks.maxOfOrNull { it.wallTotalHeightM } ?: defaultWallHeightM
+        )
+
         return Scene3DPayload(
             projectName = project.name,
-            wallHeightM = wallHeightM,
+            wallHeightM = maxWallHeightM,
             centerX = 0.0,
             centerZ = 0.0,
             spanM = spanM,
@@ -203,7 +235,8 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             doors = doors,
             windows = windows,
             rooms = rooms,
-            furniture = furniture
+            furniture = furniture,
+            boardBackgroundHex = argbToOpaqueHex(project.settings.resolvedBoardBackgroundArgb())
         )
     }
 
@@ -211,6 +244,7 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
         wall: Wall,
         openings: List<WallOpening>,
         wallHeightMm: Double,
+        settings: ProjectSettings,
         originX: Double,
         originZ: Double,
         outBlocks: MutableList<WallBlock3D>,
@@ -228,6 +262,10 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
         val thicknessM = (wall.thicknessMm * MM_TO_M).coerceAtLeast(0.04)
         val wallHeightM = wallHeightMm * MM_TO_M
         val wallColorHex = wallSurfaceColorHex(wall.colorArgb)
+        val wallMidX = ((wall.startMm.x + wall.endMm.x) * 0.5) * MM_TO_M - originX
+        val wallMidZ = ((wall.startMm.y + wall.endMm.y) * 0.5) * MM_TO_M - originZ
+        val wallHeightLabel = "H ${GeometryEngine.formatLength(wallHeightMm, settings.unitSystem, settings.dimensionDecimals)}"
+        var emittedPrimaryLabel = false
 
         fun addWallBlock(
             startAlongMm: Double,
@@ -241,6 +279,8 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             val midAlongMm = (startAlongMm + endAlongMm) * 0.5
             val midXMm = wall.startMm.x + ux * midAlongMm
             val midYMm = wall.startMm.y + uy * midAlongMm
+            val isPrimary = !emittedPrimaryLabel
+            emittedPrimaryLabel = true
             outBlocks.add(
                 WallBlock3D(
                     wallId = wall.id,
@@ -251,7 +291,12 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
                     heightM = segHeightMm * MM_TO_M,
                     thicknessM = thicknessM,
                     yawRad = yawRad,
-                    colorHex = wallColorHex
+                    colorHex = wallColorHex,
+                    wallTotalHeightM = wallHeightM,
+                    wallMidX = wallMidX,
+                    wallMidZ = wallMidZ,
+                    heightLabel = wallHeightLabel,
+                    isPrimaryLabelBlock = isPrimary
                 )
             )
         }
@@ -271,12 +316,10 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
                 val s = (op.offsetAlongWallMm - halfW).coerceIn(0.0, lengthMm)
                 val e = (op.offsetAlongWallMm + halfW).coerceIn(0.0, lengthMm)
                 if (e - s < 50.0) return@mapNotNull null
-                val sill = if (op.kind == OpeningKind.DOOR) {
-                    op.sillHeightMm.coerceIn(0.0, wallHeightMm - 200.0)
-                } else {
-                    op.sillHeightMm.coerceIn(0.0, wallHeightMm - 150.0)
-                }
-                val top = (sill + op.heightMm).coerceIn(sill + 100.0, wallHeightMm)
+                val maxSill = (wallHeightMm - 100.0).coerceAtLeast(0.0)
+                val sill = op.sillHeightMm.coerceIn(0.0, maxSill)
+                val top = (sill + op.heightMm).coerceIn((sill + 50.0).coerceAtMost(wallHeightMm), wallHeightMm)
+                if (top - sill < 20.0) return@mapNotNull null
                 ClampedOpening(op, s, e, sill, top)
             }
             .sortedBy { it.startMm }
@@ -302,7 +345,7 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             if (op.startMm - currentMm > 5.0) {
                 addWallBlock(currentMm, op.startMm, 0.0, wallHeightMm)
             }
-            // Spandrel wall below sill (e.g., under windows)
+            // Spandrel wall below sill (e.g., under windows or elevated doors)
             if (op.sillMm > 5.0) {
                 addWallBlock(op.startMm, op.endMm, 0.0, op.sillMm)
             }
@@ -317,6 +360,9 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
             val widthM = (op.endMm - op.startMm) * MM_TO_M
             val heightM = (op.topMm - op.sillMm) * MM_TO_M
             val sillM = op.sillMm * MM_TO_M
+            val openingLabel = formatHeightAndElevLabel(op.topMm - op.sillMm, op.sillMm, settings)
+
+            val openingColorHex = op.source.colorArgb?.let { argbToOpaqueHex(it) }
 
             if (op.source.kind == OpeningKind.DOOR) {
                 outDoors.add(
@@ -331,7 +377,9 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
                         thicknessM = thicknessM,
                         yawRad = yawRad,
                         swingSide = if (op.source.swingSide >= 0) 1 else -1,
-                        hingeAtStart = op.source.hingeAtStart
+                        hingeAtStart = op.source.hingeAtStart,
+                        heightLabel = openingLabel,
+                        colorHex = openingColorHex
                     )
                 )
             } else {
@@ -345,7 +393,9 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
                         heightM = heightM,
                         sillM = sillM,
                         thicknessM = thicknessM,
-                        yawRad = yawRad
+                        yawRad = yawRad,
+                        heightLabel = openingLabel,
+                        colorHex = openingColorHex
                     )
                 )
             }
@@ -364,25 +414,25 @@ object FloorPlan3DSceneGenerator : FloorPlan3DSceneBuilder {
      */
     private fun wallSurfaceColorHex(argb: Long): String {
         return if (argb == ArchitecturalPalette.WALL_SLATE) {
-            "#ECEAE4"
+            "#F1EFE9"
         } else {
             argbToOpaqueHex(argb)
         }
     }
 
     /**
-     * Blends translucent 2D floor tint over warm architectural white so 3D floors are crisp and matte.
+     * Blends translucent 2D floor tint over warm architectural sand/white so 3D floors
+     * look distinct from plaster walls and remain crisp and matte.
      */
     private fun roomFloorColorHex(argb: Long): String {
         val a = ((argb ushr 24) and 0xFFL).toDouble() / 255.0
         val r = ((argb ushr 16) and 0xFFL).toDouble()
         val g = ((argb ushr 8) and 0xFFL).toDouble()
         val b = (argb and 0xFFL).toDouble()
-        // Boost saturation slightly compared to 2D translucent overlay so rooms stay visually distinct in 3D
-        val effectiveAlpha = min(1.0, max(0.58, a * 1.85))
-        val outR = (r * effectiveAlpha + 244.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
-        val outG = (g * effectiveAlpha + 242.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
-        val outB = (b * effectiveAlpha + 236.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
+        val effectiveAlpha = min(1.0, max(0.64, a * 2.1))
+        val outR = (r * effectiveAlpha + 232.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
+        val outG = (g * effectiveAlpha + 226.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
+        val outB = (b * effectiveAlpha + 214.0 * (1.0 - effectiveAlpha)).toInt().coerceIn(0, 255)
         return String.format("#%02X%02X%02X", outR, outG, outB)
     }
 

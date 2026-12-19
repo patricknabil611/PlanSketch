@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.SensorDoor
 import androidx.compose.material.icons.outlined.ViewColumn
@@ -296,7 +298,7 @@ private fun CompactActionChip(
 /**
  * Floating rounded bottom toolbar with icons only:
  * Select, Wall, Room, Door, Window, Eraser, More.
- * Active tool receives a filled primary background; long-press displays a tool name tooltip.
+ * Active tool receives a filled primary background; double tap displays a tool name tooltip.
  * Every button reserves at least a 48dp touch target.
  */
 @Composable
@@ -305,7 +307,10 @@ fun FloatingBottomToolbar(
     isFurnitureLibraryOpen: Boolean,
     syncStatus: SyncIndicatorState,
     themeMode: ThemeMode,
+    activeDrawColorArgb: Long? = null,
     onSelectTool: (EditorTool) -> Unit,
+    onOpenDrawingColorPicker: () -> Unit = {},
+    onOpenBoardBackgroundPicker: () -> Unit = {},
     onOpenFurnitureLibrary: () -> Unit,
     onStartCalibration: () -> Unit,
     onOpenSummary: () -> Unit,
@@ -315,7 +320,7 @@ fun FloatingBottomToolbar(
     onCycleTheme: () -> Unit,
     onOpenHints: () -> Unit,
     onTriggerSync: () -> Unit,
-    onLongPressHaptic: () -> Unit,
+    onDoubleTapHaptic: () -> Unit,
     includeNavigationBarsPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -337,7 +342,7 @@ fun FloatingBottomToolbar(
         activeTool == EditorTool.CALIBRATE
 
     fun showTooltip(name: String) {
-        onLongPressHaptic()
+        onDoubleTapHaptic()
         tooltipLabel = name
         tooltipTriggerKey++
     }
@@ -403,7 +408,7 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.SELECT && !isSecondaryToolActive) Icons.Rounded.NearMe else Icons.Outlined.NearMe,
                     selected = activeTool == EditorTool.SELECT && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.SELECT) },
-                    onLongClick = { showTooltip(selectLabel) },
+                    onDoubleClick = { showTooltip(selectLabel) },
                     testTag = "tool_select"
                 )
                 FloatingIconToolButton(
@@ -411,7 +416,7 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.WALL && !isSecondaryToolActive) Icons.Rounded.LinearScale else Icons.Outlined.LinearScale,
                     selected = activeTool == EditorTool.WALL && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.WALL) },
-                    onLongClick = { showTooltip(wallLabel) },
+                    onDoubleClick = { showTooltip(wallLabel) },
                     testTag = "tool_wall"
                 )
                 FloatingIconToolButton(
@@ -419,7 +424,7 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.ROOM && !isSecondaryToolActive) Icons.Rounded.GridView else Icons.Outlined.GridView,
                     selected = activeTool == EditorTool.ROOM && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.ROOM) },
-                    onLongClick = { showTooltip(roomLabel) },
+                    onDoubleClick = { showTooltip(roomLabel) },
                     testTag = "tool_room"
                 )
                 FloatingIconToolButton(
@@ -427,7 +432,7 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.DOOR && !isSecondaryToolActive) Icons.Rounded.SensorDoor else Icons.Outlined.SensorDoor,
                     selected = activeTool == EditorTool.DOOR && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.DOOR) },
-                    onLongClick = { showTooltip(doorLabel) },
+                    onDoubleClick = { showTooltip(doorLabel) },
                     testTag = "tool_door"
                 )
                 FloatingIconToolButton(
@@ -435,7 +440,7 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.WINDOW && !isSecondaryToolActive) Icons.Rounded.Window else Icons.Outlined.Window,
                     selected = activeTool == EditorTool.WINDOW && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.WINDOW) },
-                    onLongClick = { showTooltip(windowLabel) },
+                    onDoubleClick = { showTooltip(windowLabel) },
                     testTag = "tool_window"
                 )
                 FloatingIconToolButton(
@@ -443,8 +448,17 @@ fun FloatingBottomToolbar(
                     icon = if (activeTool == EditorTool.ERASER && !isSecondaryToolActive) Icons.Rounded.AutoFixNormal else Icons.Outlined.AutoFixNormal,
                     selected = activeTool == EditorTool.ERASER && !isSecondaryToolActive,
                     onClick = { onSelectTool(EditorTool.ERASER) },
-                    onLongClick = { showTooltip(eraserLabel) },
+                    onDoubleClick = { showTooltip(eraserLabel) },
                     testTag = "tool_eraser"
+                )
+
+                val colorLabel = stringResource(R.string.tool_color)
+                FloatingColorToolButton(
+                    label = colorLabel,
+                    activeColorArgb = activeDrawColorArgb,
+                    onClick = onOpenDrawingColorPicker,
+                    onDoubleClick = { showTooltip(colorLabel) },
+                    testTag = "tool_drawing_color"
                 )
 
                 FloatingIconToolButton(
@@ -452,7 +466,7 @@ fun FloatingBottomToolbar(
                     icon = if (showMoreSheet || isSecondaryToolActive) Icons.Rounded.MoreHoriz else Icons.Outlined.MoreHoriz,
                     selected = showMoreSheet || isSecondaryToolActive,
                     onClick = { showMoreSheet = true },
-                    onLongClick = { showTooltip(moreLabel) },
+                    onDoubleClick = { showTooltip(moreLabel) },
                     testTag = "tool_more"
                 )
             }
@@ -469,6 +483,7 @@ fun FloatingBottomToolbar(
             onOpenFurnitureLibrary = onOpenFurnitureLibrary,
             onStartCalibration = onStartCalibration,
             onOpenSettings = onOpenSettings,
+            onOpenBoardBackgroundPicker = onOpenBoardBackgroundPicker,
             onOpenSummary = onOpenSummary,
             onOpenHistory = onOpenHistory,
             onRecenterView = onRecenterView,
@@ -482,12 +497,66 @@ fun FloatingBottomToolbar(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun FloatingColorToolButton(
+    label: String,
+    activeColorArgb: Long?,
+    onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
+    testTag: String
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hasCustom = activeColorArgb != null
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (hasCustom) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                else Color.Transparent
+            )
+            .semantics {
+                this.selected = hasCustom
+                this.role = Role.Button
+                this.contentDescription = label
+            }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClickLabel = label,
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
+            .testTag(testTag)
+    ) {
+        if (activeColorArgb != null) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(com.example.model.ArchitecturalPalette.opaqueOf(activeColorArgb)))
+                    .border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.Palette,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun FloatingIconToolButton(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onDoubleClick: () -> Unit,
     testTag: String
 ) {
     val bgColor by animateColorAsState(
@@ -518,9 +587,8 @@ private fun FloatingIconToolButton(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClickLabel = label,
-                onLongClickLabel = "Show tool name",
                 onClick = onClick,
-                onLongClick = onLongClick
+                onDoubleClick = onDoubleClick
             )
             .testTag(testTag)
     ) {
@@ -649,8 +717,8 @@ fun FirstLaunchHintsCard(
                 "1 / 4"
             ),
             Triple(
-                "Precision Selection & Long-Press Menu",
-                "Tap any object with Select to highlight its handles and edit or delete it — tap the same spot again to cycle through overlapping objects. Hold a wall, door, or window for 0.5s in any tool to open its Edit, Move, and Delete menu.",
+                "Precision Selection & Double-Tap Options",
+                "In Select, touch any element and drag immediately to move it, or tap the same spot to cycle overlapping objects. Double tap any element in any tool to open its options panel.",
                 "2 / 4"
             ),
             Triple(

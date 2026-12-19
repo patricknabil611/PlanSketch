@@ -1,6 +1,8 @@
 package com.example.data.firebase
 
 import com.example.model.AngleSnapMode
+import com.example.model.ArchitecturalPalette
+import com.example.model.BoardBackgroundPreset
 import com.example.model.DimensionLine
 import com.example.model.FreehandNote
 import com.example.model.FurnitureCategory
@@ -116,6 +118,10 @@ object FirestoreProjectMapper {
     fun fromSnapshot(doc: DocumentSnapshot): Project? {
         if (!doc.exists()) return null
         val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return null
+        return fromMap(doc.id, data)
+    }
+
+    fun fromMap(projectId: String, data: Map<String, Any?>): Project {
 
         val createdAtMs = (data["createdAt"] as? Timestamp)?.toDate()?.time
             ?: (data["createdAt"] as? Number)?.toLong()
@@ -153,7 +159,7 @@ object FirestoreProjectMapper {
         }.toMap()
 
         return Project(
-            id = doc.id,
+            id = projectId,
             name = (data["name"] as? String)?.takeIf { it.isNotBlank() } ?: "Untitled Apartment",
             createdAt = createdAtMs,
             updatedAt = updatedAtMs,
@@ -203,38 +209,107 @@ object FirestoreProjectMapper {
         "angleSnapMode" to angleSnapMode.name,
         "defaultWallThicknessMm" to defaultWallThicknessMm,
         "defaultWallHeightMm" to defaultWallHeightMm,
+        "defaultHeights" to defaultHeights.toMap(),
         "dimensionDecimals" to dimensionDecimals,
         "showDimensionLabels" to showDimensionLabels,
         "showRoomAreas" to showRoomAreas,
-        "showGrid" to showGrid
+        "showGrid" to showGrid,
+        "boardBackgroundPreset" to boardBackgroundPreset.name,
+        "boardBackgroundColorArgb" to boardBackgroundColorArgb
     )
 
-    private fun Map<*, *>.toProjectSettings(): ProjectSettings = ProjectSettings(
-        unitSystem = enumValueOrDefault(this["unitSystem"] as? String, UnitSystem.M),
-        gridSizeMm = (this["gridSizeMm"] as? Number)?.toDouble() ?: 100.0,
-        majorGridEveryN = (this["majorGridEveryN"] as? Number)?.toInt() ?: 5,
-        snapStep = enumValueOrDefault(this["snapStep"] as? String, SnapStep.CM_10),
-        angleSnapMode = enumValueOrDefault(this["angleSnapMode"] as? String, AngleSnapMode.SNAP_45),
-        defaultWallThicknessMm = (this["defaultWallThicknessMm"] as? Number)?.toDouble() ?: 150.0,
-        defaultWallHeightMm = (this["defaultWallHeightMm"] as? Number)?.toDouble() ?: 2700.0,
-        dimensionDecimals = (this["dimensionDecimals"] as? Number)?.toInt() ?: 2,
-        showDimensionLabels = this["showDimensionLabels"] as? Boolean ?: true,
-        showRoomAreas = this["showRoomAreas"] as? Boolean ?: true,
-        showGrid = this["showGrid"] as? Boolean ?: true
+    private fun com.example.model.DefaultHeightsMm.toMap(): Map<String, Any> = mapOf(
+        "ceilingHeightMm" to ceilingHeightMm,
+        "doorHeightMm" to doorHeightMm,
+        "doorElevationMm" to doorElevationMm,
+        "windowHeightMm" to windowHeightMm,
+        "windowElevationMm" to windowElevationMm,
+        "bedHeightMm" to bedHeightMm,
+        "sofaHeightMm" to sofaHeightMm,
+        "diningTableHeightMm" to diningTableHeightMm,
+        "chairHeightMm" to chairHeightMm,
+        "wardrobeHeightMm" to wardrobeHeightMm,
+        "kitchenBaseHeightMm" to kitchenBaseHeightMm,
+        "wallCabinetHeightMm" to wallCabinetHeightMm,
+        "wallCabinetElevationMm" to wallCabinetElevationMm,
+        "toiletHeightMm" to toiletHeightMm,
+        "sinkHeightMm" to sinkHeightMm,
+        "bathHeightMm" to bathHeightMm,
+        "labelHeightMm" to labelHeightMm,
+        "labelElevationMm" to labelElevationMm,
+        "dimensionHeightMm" to dimensionHeightMm,
+        "dimensionElevationMm" to dimensionElevationMm,
+        "freehandHeightMm" to freehandHeightMm,
+        "freehandElevationMm" to freehandElevationMm
     )
 
-    private fun Wall.toMap(): Map<String, Any> = mapOf(
-        "id" to id,
-        "name" to name,
-        "startX" to startMm.x,
-        "startY" to startMm.y,
-        "endX" to endMm.x,
-        "endY" to endMm.y,
-        "thicknessMm" to thicknessMm,
-        "colorArgb" to colorArgb,
-        "locked" to isLocked,
-        "updatedAtMs" to updatedAtMs
-    )
+    private fun Map<*, *>.toDefaultHeights(fallbackCeilingMm: Double): com.example.model.DefaultHeightsMm {
+        val d = com.example.model.DefaultHeightsMm(ceilingHeightMm = fallbackCeilingMm)
+        return com.example.model.DefaultHeightsMm(
+            ceilingHeightMm = (this["ceilingHeightMm"] as? Number)?.toDouble() ?: d.ceilingHeightMm,
+            doorHeightMm = (this["doorHeightMm"] as? Number)?.toDouble() ?: d.doorHeightMm,
+            doorElevationMm = (this["doorElevationMm"] as? Number)?.toDouble() ?: d.doorElevationMm,
+            windowHeightMm = (this["windowHeightMm"] as? Number)?.toDouble() ?: d.windowHeightMm,
+            windowElevationMm = (this["windowElevationMm"] as? Number)?.toDouble() ?: d.windowElevationMm,
+            bedHeightMm = (this["bedHeightMm"] as? Number)?.toDouble() ?: d.bedHeightMm,
+            sofaHeightMm = (this["sofaHeightMm"] as? Number)?.toDouble() ?: d.sofaHeightMm,
+            diningTableHeightMm = (this["diningTableHeightMm"] as? Number)?.toDouble() ?: d.diningTableHeightMm,
+            chairHeightMm = (this["chairHeightMm"] as? Number)?.toDouble() ?: d.chairHeightMm,
+            wardrobeHeightMm = (this["wardrobeHeightMm"] as? Number)?.toDouble() ?: d.wardrobeHeightMm,
+            kitchenBaseHeightMm = (this["kitchenBaseHeightMm"] as? Number)?.toDouble() ?: d.kitchenBaseHeightMm,
+            wallCabinetHeightMm = (this["wallCabinetHeightMm"] as? Number)?.toDouble() ?: d.wallCabinetHeightMm,
+            wallCabinetElevationMm = (this["wallCabinetElevationMm"] as? Number)?.toDouble() ?: d.wallCabinetElevationMm,
+            toiletHeightMm = (this["toiletHeightMm"] as? Number)?.toDouble() ?: d.toiletHeightMm,
+            sinkHeightMm = (this["sinkHeightMm"] as? Number)?.toDouble() ?: d.sinkHeightMm,
+            bathHeightMm = (this["bathHeightMm"] as? Number)?.toDouble() ?: d.bathHeightMm,
+            labelHeightMm = (this["labelHeightMm"] as? Number)?.toDouble() ?: d.labelHeightMm,
+            labelElevationMm = (this["labelElevationMm"] as? Number)?.toDouble() ?: d.labelElevationMm,
+            dimensionHeightMm = (this["dimensionHeightMm"] as? Number)?.toDouble() ?: d.dimensionHeightMm,
+            dimensionElevationMm = (this["dimensionElevationMm"] as? Number)?.toDouble() ?: d.dimensionElevationMm,
+            freehandHeightMm = (this["freehandHeightMm"] as? Number)?.toDouble() ?: d.freehandHeightMm,
+            freehandElevationMm = (this["freehandElevationMm"] as? Number)?.toDouble() ?: d.freehandElevationMm
+        )
+    }
+
+    private fun Map<*, *>.toProjectSettings(): ProjectSettings {
+        val rawWallHeight = (this["defaultWallHeightMm"] as? Number)?.toDouble() ?: 2800.0
+        val defaultHeightsMap = this["defaultHeights"] as? Map<*, *>
+        val defaultHeights = defaultHeightsMap?.toDefaultHeights(rawWallHeight)
+            ?: com.example.model.DefaultHeightsMm(ceilingHeightMm = rawWallHeight.coerceAtLeast(100.0))
+        return ProjectSettings(
+            unitSystem = enumValueOrDefault(this["unitSystem"] as? String, UnitSystem.M),
+            gridSizeMm = (this["gridSizeMm"] as? Number)?.toDouble() ?: 100.0,
+            majorGridEveryN = (this["majorGridEveryN"] as? Number)?.toInt() ?: 5,
+            snapStep = enumValueOrDefault(this["snapStep"] as? String, SnapStep.CM_10),
+            angleSnapMode = enumValueOrDefault(this["angleSnapMode"] as? String, AngleSnapMode.SNAP_45),
+            defaultWallThicknessMm = (this["defaultWallThicknessMm"] as? Number)?.toDouble() ?: 150.0,
+            defaultWallHeightMm = defaultHeights.ceilingHeightMm,
+            defaultHeights = defaultHeights,
+            dimensionDecimals = (this["dimensionDecimals"] as? Number)?.toInt() ?: 2,
+            showDimensionLabels = this["showDimensionLabels"] as? Boolean ?: true,
+            showRoomAreas = this["showRoomAreas"] as? Boolean ?: true,
+            showGrid = this["showGrid"] as? Boolean ?: true,
+            boardBackgroundPreset = enumValueOrDefault(
+                this["boardBackgroundPreset"] as? String,
+                BoardBackgroundPreset.WHITE
+            ),
+            boardBackgroundColorArgb = (this["boardBackgroundColorArgb"] as? Number)?.toLong() ?: 0xFFFFFFFFL
+        )
+    }
+
+    private fun Wall.toMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("name", name)
+        put("startX", startMm.x)
+        put("startY", startMm.y)
+        put("endX", endMm.x)
+        put("endY", endMm.y)
+        put("thicknessMm", thicknessMm)
+        heightMm?.let { put("heightMm", it) }
+        put("colorArgb", colorArgb)
+        put("locked", isLocked)
+        put("updatedAtMs", updatedAtMs)
+    }
 
     private fun Map<*, *>.toWall(): Wall? {
         val id = this["id"] as? String ?: return null
@@ -250,25 +325,27 @@ object FirestoreProjectMapper {
                 y = (this["endY"] as? Number)?.toDouble() ?: 0.0
             ),
             thicknessMm = (this["thicknessMm"] as? Number)?.toDouble() ?: 150.0,
+            heightMm = (this["heightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 },
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: 0xFF1B263B,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
         )
     }
 
-    private fun WallOpening.toMap(): Map<String, Any> = mapOf(
-        "id" to id,
-        "wallId" to wallId,
-        "kind" to kind.name,
-        "offsetAlongWallMm" to offsetAlongWallMm,
-        "widthMm" to widthMm,
-        "heightMm" to heightMm,
-        "sillHeightMm" to sillHeightMm,
-        "swingSide" to swingSide,
-        "hingeAtStart" to hingeAtStart,
-        "locked" to isLocked,
-        "updatedAtMs" to updatedAtMs
-    )
+    private fun WallOpening.toMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("wallId", wallId)
+        put("kind", kind.name)
+        put("offsetAlongWallMm", offsetAlongWallMm)
+        put("widthMm", widthMm)
+        put("heightMm", heightMm)
+        put("sillHeightMm", sillHeightMm)
+        put("swingSide", swingSide)
+        put("hingeAtStart", hingeAtStart)
+        colorArgb?.let { put("colorArgb", it) }
+        put("locked", isLocked)
+        put("updatedAtMs", updatedAtMs)
+    }
 
     private fun Map<*, *>.toOpening(): WallOpening? {
         val id = this["id"] as? String ?: return null
@@ -279,11 +356,12 @@ object FirestoreProjectMapper {
             wallId = wallId,
             kind = kind,
             offsetAlongWallMm = (this["offsetAlongWallMm"] as? Number)?.toDouble() ?: 0.0,
-            widthMm = (this["widthMm"] as? Number)?.toDouble() ?: 900.0,
-            heightMm = (this["heightMm"] as? Number)?.toDouble() ?: 2100.0,
-            sillHeightMm = (this["sillHeightMm"] as? Number)?.toDouble() ?: 0.0,
+            widthMm = (this["widthMm"] as? Number)?.toDouble() ?: if (kind == OpeningKind.DOOR) 900.0 else 1200.0,
+            heightMm = (this["heightMm"] as? Number)?.toDouble() ?: if (kind == OpeningKind.DOOR) 2100.0 else 1200.0,
+            sillHeightMm = (this["sillHeightMm"] as? Number)?.toDouble() ?: if (kind == OpeningKind.DOOR) 0.0 else 900.0,
             swingSide = (this["swingSide"] as? Number)?.toInt() ?: 1,
             hingeAtStart = this["hingeAtStart"] as? Boolean ?: true,
+            colorArgb = (this["colorArgb"] as? Number)?.toLong(),
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
         )
@@ -297,8 +375,11 @@ object FirestoreProjectMapper {
         "centerY" to centerMm.y,
         "widthMm" to widthMm,
         "depthMm" to depthMm,
+        "heightMm" to heightMm,
+        "elevationMm" to elevationMm,
         "rotationDeg" to rotationDeg.toDouble(),
         "colorArgb" to colorArgb,
+        "fillOpacity" to fillOpacity.toDouble(),
         "locked" to isLocked,
         "updatedAtMs" to updatedAtMs
     )
@@ -316,8 +397,12 @@ object FirestoreProjectMapper {
             ),
             widthMm = (this["widthMm"] as? Number)?.toDouble() ?: category.defaultWidthMm,
             depthMm = (this["depthMm"] as? Number)?.toDouble() ?: category.defaultDepthMm,
+            heightMm = (this["heightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: category.defaultHeightMm,
+            elevationMm = (this["elevationMm"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: category.defaultElevationMm,
             rotationDeg = (this["rotationDeg"] as? Number)?.toFloat() ?: 0f,
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: category.defaultColorArgb,
+            fillOpacity = (this["fillOpacity"] as? Number)?.toFloat()?.coerceIn(0.05f, 1f)
+                ?: ArchitecturalPalette.DEFAULT_FURNITURE_FILL_OPACITY,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
         )
@@ -327,6 +412,7 @@ object FirestoreProjectMapper {
         "id" to id,
         "name" to name,
         "polygon" to polygonMm.map { mapOf("x" to it.x, "y" to it.y) },
+        "ceilingHeightMm" to ceilingHeightMm,
         "colorArgb" to colorArgb,
         "locked" to isLocked,
         "updatedAtMs" to updatedAtMs
@@ -345,6 +431,7 @@ object FirestoreProjectMapper {
             id = id,
             name = this["name"] as? String ?: "Room",
             polygonMm = polygon,
+            ceilingHeightMm = (this["ceilingHeightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 2800.0,
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: 0x45D4A373L,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
@@ -357,6 +444,8 @@ object FirestoreProjectMapper {
         "x" to positionMm.x,
         "y" to positionMm.y,
         "fontSizeSp" to fontSizeSp.toDouble(),
+        "heightMm" to heightMm,
+        "elevationMm" to elevationMm,
         "colorArgb" to colorArgb,
         "locked" to isLocked,
         "updatedAtMs" to updatedAtMs
@@ -372,6 +461,8 @@ object FirestoreProjectMapper {
                 y = (this["y"] as? Number)?.toDouble() ?: 0.0
             ),
             fontSizeSp = (this["fontSizeSp"] as? Number)?.toFloat() ?: 14f,
+            heightMm = (this["heightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 50.0,
+            elevationMm = (this["elevationMm"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: 0xFF1B263B,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
@@ -383,6 +474,8 @@ object FirestoreProjectMapper {
         "points" to pointsMm.map { mapOf("x" to it.x, "y" to it.y, "p" to it.pressure.toDouble()) },
         "colorArgb" to colorArgb,
         "baseWidthMm" to baseWidthMm,
+        "heightMm" to heightMm,
+        "elevationMm" to elevationMm,
         "locked" to isLocked,
         "updatedAtMs" to updatedAtMs
     )
@@ -402,6 +495,8 @@ object FirestoreProjectMapper {
             pointsMm = pts,
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: 0xFFD96B27,
             baseWidthMm = (this["baseWidthMm"] as? Number)?.toDouble() ?: 32.0,
+            heightMm = (this["heightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 50.0,
+            elevationMm = (this["elevationMm"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L
         )
@@ -413,6 +508,8 @@ object FirestoreProjectMapper {
         "startY" to startMm.y,
         "endX" to endMm.x,
         "endY" to endMm.y,
+        "heightMm" to heightMm,
+        "elevationMm" to elevationMm,
         "colorArgb" to colorArgb,
         "locked" to isLocked,
         "updatedAtMs" to updatedAtMs
@@ -430,6 +527,8 @@ object FirestoreProjectMapper {
                 x = (this["endX"] as? Number)?.toDouble() ?: 0.0,
                 y = (this["endY"] as? Number)?.toDouble() ?: 0.0
             ),
+            heightMm = (this["heightMm"] as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 50.0,
+            elevationMm = (this["elevationMm"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
             colorArgb = (this["colorArgb"] as? Number)?.toLong() ?: 0xFF0F5CE8,
             isLocked = this["locked"] as? Boolean ?: false,
             updatedAtMs = (this["updatedAtMs"] as? Number)?.toLong() ?: 0L

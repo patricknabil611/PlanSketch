@@ -39,8 +39,15 @@ val storedBuildNumber = rawVersionString.substring(lastDotIndex + 1).toIntOrNull
   ?: throw GradleException("Last segment of version '$rawVersionString' must be an integer")
 
 val apkExportDir = rootProject.file("APK")
+val versionApkRegex = Regex("^PlanSketch ${Regex.escape(fixedVersionPrefix)}\\.(\\d+)\\.apk$")
+val maxExistingApkBuildNumber = apkExportDir.listFiles()
+  ?.mapNotNull { file ->
+    versionApkRegex.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+  }
+  ?.maxOrNull()
+
 val requestedTaskNames = gradle.startParameter.taskNames.map { it.substringAfterLast(':').lowercase() }
-val isApkBuildInvocation = requestedTaskNames.any { taskName ->
+val isApkBuildInvocation = !gradle.startParameter.isDryRun && requestedTaskNames.any { taskName ->
   taskName == "build" ||
     taskName.startsWith("assemble") ||
     taskName.startsWith("package") ||
@@ -48,17 +55,12 @@ val isApkBuildInvocation = requestedTaskNames.any { taskName ->
     taskName.startsWith("export")
 }
 
-var resolvedBuildNumber = storedBuildNumber
-var resolvedVersionName = "$fixedVersionPrefix.$resolvedBuildNumber"
-if (isApkBuildInvocation) {
-  while (apkExportDir.resolve("PlanSketch $resolvedVersionName.apk").exists()) {
-    resolvedBuildNumber += 1
-    resolvedVersionName = "$fixedVersionPrefix.$resolvedBuildNumber"
-  }
-  if (resolvedBuildNumber != storedBuildNumber) {
-    versionFile.writeText("{\n  \"version\": \"$resolvedVersionName\"\n}\n")
-  }
+val resolvedBuildNumber = if (isApkBuildInvocation && maxExistingApkBuildNumber != null && storedBuildNumber <= maxExistingApkBuildNumber) {
+  maxExistingApkBuildNumber + 1
+} else {
+  storedBuildNumber
 }
+val resolvedVersionName = "$fixedVersionPrefix.$resolvedBuildNumber"
 val resolvedVersionCode = resolvedBuildNumber + 1
 
 abstract class ExportVersionedApkTask : DefaultTask() {
@@ -71,6 +73,12 @@ abstract class ExportVersionedApkTask : DefaultTask() {
 
   @get:OutputFile
   abstract val targetApkFile: RegularFileProperty
+
+  @get:Internal
+  abstract val versionJsonFile: RegularFileProperty
+
+  @get:Internal
+  abstract val versionString: Property<String>
 
   @TaskAction
   fun exportApk() {
@@ -88,12 +96,18 @@ abstract class ExportVersionedApkTask : DefaultTask() {
       logger.lifecycle("PlanSketch APK already exists at ${destination.absolutePath}; keeping existing file intact.")
     }
 
+    val targetVersionText = "{\n  \"version\": \"${versionString.get()}\"\n}\n"
+    val vFile = versionJsonFile.get().asFile
+    if (!vFile.exists() || vFile.readText() != targetVersionText) {
+      vFile.writeText(targetVersionText)
+    }
+
     // Retain only the latest APK and the one immediately before it; delete older versions.
     if (exportDir != null && exportDir.isDirectory) {
-      val versionApkRegex = Regex("^PlanSketch .+\\.(\\d+)\\.apk$")
+      val apkPattern = Regex("^PlanSketch .+\\.(\\d+)\\.apk$")
       val versionedApks = exportDir.listFiles()
         ?.mapNotNull { file ->
-          val match = versionApkRegex.matchEntire(file.name) ?: return@mapNotNull null
+          val match = apkPattern.matchEntire(file.name) ?: return@mapNotNull null
           val buildNum = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
           file to buildNum
         }
@@ -101,7 +115,7 @@ abstract class ExportVersionedApkTask : DefaultTask() {
         ?: emptyList()
 
       versionedApks.drop(2).forEach { (oldFile, _) ->
-        if (oldFile.delete()) {
+        if (oldFile.absolutePath != destination.absolutePath && oldFile.delete()) {
           logger.lifecycle("Deleted older APK ${oldFile.name} (keeping latest 2 versions).")
         }
       }
@@ -180,6 +194,8 @@ androidComponents {
       apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
       builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
       targetApkFile.set(rootProject.layout.projectDirectory.file("APK/PlanSketch $resolvedVersionName.apk"))
+      versionJsonFile.set(rootProject.layout.projectDirectory.file("version.json"))
+      versionString.set(resolvedVersionName)
     }
     tasks.matching { it.name == "assemble$capName" }.configureEach {
       finalizedBy(exportTask)

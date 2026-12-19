@@ -13,5 +13,6 @@ object SyncAction {
 data class SyncQueueEntity(
     @PrimaryKey val projectId: String,
     val action: String,
-    val enqueuedAt: Long = System.currentTimeMillis()
+    val enqueuedAt: Long = System.currentTimeMillis(),
+    val accountUid: String = ""
 )

@@ -17,7 +17,8 @@ enum class ExportResolutionPreset(val label: String, val widthPx: Int, val subti
 }
 
 enum class ExportBackgroundStyle(val label: String) {
-    WHITE("White"),
+    BOARD("Board"),
+    WHITE("White (Print)"),
     TRANSPARENT("Transparent"),
     BLUEPRINT("Blueprint")
 }
@@ -44,7 +45,7 @@ data class ExportOptions(
     val customWidthPx: Int = 2400,
     val paperSize: PdfPaperSize = PdfPaperSize.A4,
     val orientation: PdfOrientation = PdfOrientation.LANDSCAPE,
-    val backgroundStyle: ExportBackgroundStyle = ExportBackgroundStyle.WHITE,
+    val backgroundStyle: ExportBackgroundStyle = ExportBackgroundStyle.BOARD,
     val showGrid: Boolean = true,
     val showDimensions: Boolean = true,
     val showRoomNamesAndAreas: Boolean = true,
